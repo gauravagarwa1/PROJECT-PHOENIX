@@ -1,81 +1,107 @@
-# PROJECT PHOENIX
+# PROJECT PHOENIX — Student Development & Career Discovery Prototype
 
-**Tagline:** *Discover. Develop. Demonstrate. Become.*
+**Discover. Develop. Demonstrate. Become.**
 
-Project Phoenix is an interactive, responsive web application demonstrating an AI-powered continuous student development, career discovery, and consent-based employment ecosystem spanning **Class 6 through Graduation and Employment**.
+Project Phoenix is a multi-role demonstration application exploring a continuous learning and career-readiness journey from Class 6 through graduation and employment. It brings project-based learning, student submissions, provisional rubric feedback, teacher review, skill development, guidance, and consent-oriented graduate discovery into one interface.
 
----
+**Live demo:** [phoenix-origin.vercel.app](https://phoenix-origin.vercel.app)  
+**Source:** [github.com/gauravagarwa1/PROJECT-PHOENIX](https://github.com/gauravagarwa1/PROJECT-PHOENIX)
 
-## Tech Stack
+## Current technology
 
-- **Framework:** Next.js (App Router), React 19, TypeScript
-- **Styling & Motion:** Tailwind CSS, Framer Motion (respects `prefers-reduced-motion`)
-- **Icons & Charts:** Lucide React, Recharts
-- **Validation:** React Hook Form + Zod
-- **Persistence:** Browser `localStorage` via `PhoenixRepository` (with JSON export/import, corrupted-data recovery, and one-click Reset Demo Data) plus an optional `SupabasePersistenceAdapter` scaffold in `src/services/supabaseAdapter.ts`
+- **Framework:** Next.js 15 App Router
+- **UI:** React 19, TypeScript, Tailwind CSS
+- **Motion and charts:** Framer Motion, Recharts, Lucide React
+- **Forms and validation:** React Hook Form, Zod
+- **State:** PhoenixContext and browser localStorage
+- **API:** Next.js route handlers
+- **Tests:** Vitest
 
----
+## Portals and product areas
 
-## Setup & Run Instructions
+- **Public landing and explorer:** six-stage learning journey, stakeholder overview, and curriculum/project browser.
+- **Student portal:** project library, bookmarks, milestones, drafts and submissions, provisional feedback, skills, interests, career exploration, and portfolio records.
+- **Teacher portal:** student roster, assignment, submission review, final grading, and feedback history.
+- **Parent portal:** child progress, development timeline, skills/interests, teacher feedback, and reports.
+- **Counsellor portal:** student guidance, stream exploration, career pathways, meetings, and reports.
+- **Institution admin portal:** student/teacher management, academic structure, analytics, and JSON import/export/reset.
+- **Recruiter portal:** job management and consent-oriented candidate discovery.
+
+The demo seed data currently includes 29 projects and sample personas for each portal. Sample profiles and outcomes are illustrative demonstration records, not real students or verified institutional records.
+
+## Demo access
+
+The sign-in page provides six role cards and an **Instant Enter** action. Demo credentials shown in the app are:
+
+| Role | Demo email |
+|---|---|
+| Student | `student@phoenix.demo` |
+| Teacher | `teacher@phoenix.demo` |
+| Parent | `parent@phoenix.demo` |
+| Counsellor | `counsellor@phoenix.demo` |
+| Administrator | `admin@phoenix.demo` |
+| Recruiter | `recruiter@phoenix.demo` |
+
+The displayed password for all seeded accounts is `Phoenix123`. These are public demo credentials. Do not reuse them or treat the role selector as production authentication.
+
+## Student-to-teacher workflow
+
+1. A student opens a seeded project, tracks milestones, and saves a draft or submission.
+2. The deterministic evaluation engine scores six rubric dimensions and produces provisional feedback.
+3. The teacher reviews the submission and either approves it with a final score or returns it for revision.
+4. Teacher approval updates the demo student's skill record, completion count, certificate, notifications, and parent-facing summary.
+
+The evaluation engine is a deterministic demo rubric, not an external AI model. Its results remain provisional until a teacher makes the final decision.
+
+## API routes
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/api/health` | Runtime and seed-data health summary |
+| GET / POST | `/api/phoenix` | Read or write a demo JSON database snapshot; POST also supports reset |
+| POST | `/api/evaluate` | Run deterministic provisional evaluation |
+| GET | `/api/candidates` | Return candidates filtered by demo eligibility/consent rules |
+
+## Persistence and security scope
+
+- Browser `localStorage` is the primary client-side store for the demonstration.
+- Mutations also POST a JSON snapshot to `/api/phoenix`. On Vercel, the current route writes under `/tmp`; that storage is ephemeral and is **not** a durable database or reliable multi-user persistence layer.
+- Demo authentication and client-side route guards are for evaluation and walkthroughs, not production identity security.
+- Candidate filtering demonstrates age/consent rules, but the current prototype does not provide a production identity, authorization, audit, or data-governance system.
+- Do not upload real student records, private counselling notes, identity documents, or sensitive child data.
+
+## Run locally
+
+Requirements: Node.js and npm.
 
 ```bash
-# 1. Install dependencies
-npm install
-
-# 2. Run the development server
+git clone https://github.com/gauravagarwa1/PROJECT-PHOENIX.git
+cd PROJECT-PHOENIX
+npm ci
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) in your browser.
+Open [http://localhost:3000](http://localhost:3000).
 
-To run a production build locally:
+Production build:
 
 ```bash
 npm run build
 npm run start
 ```
 
----
+Run the automated test suite:
 
-## Demo Authentication Credentials
+```bash
+npm test
+```
 
-> **Note:** Authentication is a **demonstration role switcher** backed by browser `localStorage`, not production security.
+The tests cover seeded data, deterministic evaluation, student submission and teacher approval, consent/eligibility filtering, JSON import/export, and localStorage recovery.
 
-Password for all demo accounts: **`Phoenix123`**
+## Deployment
 
-| Role | Demo Email | Default Profile |
-| --- | --- | --- |
-| **Student** | `student@phoenix.demo` | Aarav Sharma (Class 10, Phoenix International School) |
-| **Teacher** | `teacher@phoenix.demo` | Meera Nair (Lead STEM & Innovation Mentor) |
-| **Parent** | `parent@phoenix.demo` | Rajesh Sharma (Parent of Aarav Sharma) |
-| **Counsellor** | `counsellor@phoenix.demo` | Dr. Kavita Rao (Academic & Career Guidance Counsellor) |
-| **Administrator** | `admin@phoenix.demo` | Vikramaditya Sen (Institution Director) |
-| **Recruiter** | `recruiter@phoenix.demo` | Neha Kapoor (NovaPay Labs) |
+The repository is configured as a Next.js app and can be imported into Vercel. The demo build does not require a third-party AI API key. Review the persistence and authentication limitations above before using it with anything beyond sample data.
 
----
+## Screenshots
 
-## Completed Modules & Portals
-
-- **Landing & Public Explorers (`/`, `/explore`, `/login`):** Animated 6-stage Class 6-to-Employment journey, stakeholder ecosystem tabs, full curriculum explorer, and role-based demo login.
-- **Student Portal (`/student/*`):** Overview, My Learning Journey (with Stage 2 Stream Exploration), 29-project Library (search/filter/sort/bookmark), Project Briefs & Interactive Milestones, Draft & Submit Project, 5-stage AI Feedback Center, Skills Matrix, Interests Profile, Career Discovery (11 categories), Skill Gap Analysis, Career Prep & Mock Interviews, Higher Ed Specializations, Industry Challenges & Mentorship, Consent-gated Job Discovery, Verified Portfolio, Certificates, and Profile/Data Settings.
-- **Teacher Portal (`/teacher/*`):** Overview, Student Roster, Project Assignment Form, Submission Queue & AI Review/Final Grading (updates student skills, certificates, timeline, and parent reports upon approval), Class Analytics, and Feedback History.
-- **Parent Portal (`/parent/*`):** Overview, Child Development Timeline, Project Progress, Skills & Interests, Teacher Feedback, Career Exploration, and Annual Development Report (strictly excludes private counsellor notes).
-- **Counsellor Portal (`/counsellor/*`):** Overview, Student Profiles with protected private counsellor notes, Interest & Skill Assessments, Non-Coercive Stream Exploration, Career Pathways, Guidance Meeting Scheduler, and Development Reports.
-- **Institution Admin Portal (`/admin/*`):** Overview, Student & Teacher Management, Academic Structure, Project Brief Creation, Recharts Performance Analytics, and JSON Export/Import/Reset controls.
-- **Company & Recruiter Portal (`/recruiter/*`):** Overview, Job Management, Consent-Based Candidate Discovery (strictly blocks school-age Class 6–12 profiles and opted-out adults), Candidate Portfolio & Match Reports, Application Pipeline, and Demo Interview Management.
-
----
-
-## Clearly Labelled Demo Simulations
-
-- **AI Evaluation Engine (`src/services/aiEvaluationService.ts`):** Uses deterministic text-and-milestone rubric logic (no paid LLM API key required). Every AI score is transparently marked **Provisional** until reviewed and finalized by a human teacher.
-- **Local Persistence (`src/services/phoenixRepository.ts`):** Stores edits in browser `localStorage` for competition demonstration portability.
-
----
-
-## Deployment Instructions (Vercel / Static Host)
-
-1. Push the repository to GitHub/GitLab.
-2. Import into **Vercel** (zero-config Next.js App Router detection).
-3. No mandatory environment variables or database credentials are needed for the demonstration build.
-4. *(Optional)* To wire Supabase later, implement the methods in `src/services/supabaseAdapter.ts` and configure `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_ANON_KEY`.
+Browser screenshots of the landing page, role selector, and demo portal will be saved under `docs/screenshots/` after the repository's screenshot capture job completes. Only images captured from the rendered application will be linked here.
