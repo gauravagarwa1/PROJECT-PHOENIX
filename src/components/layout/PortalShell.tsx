@@ -1,0 +1,422 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
+import {
+  Award,
+  BarChart3,
+  Bell,
+  BookOpen,
+  Briefcase,
+  Building2,
+  Calendar,
+  Check,
+  Compass,
+  FileCheck2,
+  FolderKanban,
+  GraduationCap,
+  Home,
+  LayoutDashboard,
+  Layers,
+  LogOut,
+  Menu,
+  MessageSquareHeart,
+  Send,
+  Settings,
+  ShieldCheck,
+  Sparkles,
+  Target,
+  TrendingUp,
+  UserCheck,
+  Users,
+  X,
+} from "lucide-react";
+import { usePhoenix } from "@/context/PhoenixContext";
+import { UserRole } from "@/types/phoenix";
+
+interface NavItem {
+  label: string;
+  href: string;
+  icon: React.ReactNode;
+}
+
+const ROLE_NAVS: Record<UserRole, NavItem[]> = {
+  student: [
+    { label: "Overview", href: "/student", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "My Learning Journey", href: "/student/journey", icon: <TrendingUp className="h-4 w-4" /> },
+    { label: "Project Library", href: "/student/projects", icon: <BookOpen className="h-4 w-4" /> },
+    { label: "My Projects", href: "/student/my-projects", icon: <FolderKanban className="h-4 w-4" /> },
+    { label: "AI Feedback", href: "/student/ai-feedback", icon: <Sparkles className="h-4 w-4" /> },
+    { label: "My Skills", href: "/student/skills", icon: <Target className="h-4 w-4" /> },
+    { label: "My Interests", href: "/student/interests", icon: <Compass className="h-4 w-4" /> },
+    { label: "Career Discovery", href: "/student/careers", icon: <Briefcase className="h-4 w-4" /> },
+    { label: "Skill Gap Analysis", href: "/student/skill-gap", icon: <BarChart3 className="h-4 w-4" /> },
+    { label: "Career Prep & Recs", href: "/student/recommendations", icon: <GraduationCap className="h-4 w-4" /> },
+    { label: "Higher Ed & Streams", href: "/student/higher-ed", icon: <Layers className="h-4 w-4" /> },
+    { label: "Industry & Mentors", href: "/student/industry", icon: <Building2 className="h-4 w-4" /> },
+    { label: "Job Discovery", href: "/student/jobs", icon: <Send className="h-4 w-4" /> },
+    { label: "My Portfolio", href: "/student/portfolio", icon: <FileCheck2 className="h-4 w-4" /> },
+    { label: "Certificates", href: "/student/certificates", icon: <Award className="h-4 w-4" /> },
+    { label: "Profile & Settings", href: "/student/settings", icon: <Settings className="h-4 w-4" /> },
+  ],
+  teacher: [
+    { label: "Overview", href: "/teacher", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "Student Management", href: "/teacher/students", icon: <Users className="h-4 w-4" /> },
+    { label: "Project Assignments", href: "/teacher/assignments", icon: <FolderKanban className="h-4 w-4" /> },
+    { label: "Submissions & Grading", href: "/teacher/submissions", icon: <FileCheck2 className="h-4 w-4" /> },
+    { label: "Class Analytics", href: "/teacher/analytics", icon: <BarChart3 className="h-4 w-4" /> },
+    { label: "Feedback History", href: "/teacher/feedback", icon: <MessageSquareHeart className="h-4 w-4" /> },
+  ],
+  parent: [
+    { label: "Overview", href: "/parent", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "Child Development", href: "/parent/development", icon: <TrendingUp className="h-4 w-4" /> },
+    { label: "Project Progress", href: "/parent/projects", icon: <FolderKanban className="h-4 w-4" /> },
+    { label: "Skills & Interests", href: "/parent/skills", icon: <Target className="h-4 w-4" /> },
+    { label: "Teacher Feedback", href: "/parent/feedback", icon: <MessageSquareHeart className="h-4 w-4" /> },
+    { label: "Career Exploration", href: "/parent/careers", icon: <Compass className="h-4 w-4" /> },
+    { label: "Annual Report", href: "/parent/report", icon: <Award className="h-4 w-4" /> },
+  ],
+  counsellor: [
+    { label: "Overview", href: "/counsellor", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "Student Profiles", href: "/counsellor/students", icon: <Users className="h-4 w-4" /> },
+    { label: "Interest & Skill Check", href: "/counsellor/assessments", icon: <Target className="h-4 w-4" /> },
+    { label: "Stream Exploration", href: "/counsellor/streams", icon: <Layers className="h-4 w-4" /> },
+    { label: "Career Pathways", href: "/counsellor/careers", icon: <Compass className="h-4 w-4" /> },
+    { label: "Guidance Meetings", href: "/counsellor/meetings", icon: <Calendar className="h-4 w-4" /> },
+    { label: "Development Reports", href: "/counsellor/reports", icon: <FileCheck2 className="h-4 w-4" /> },
+  ],
+  admin: [
+    { label: "Institution Overview", href: "/admin", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "Student Management", href: "/admin/students", icon: <Users className="h-4 w-4" /> },
+    { label: "Teacher Management", href: "/admin/teachers", icon: <UserCheck className="h-4 w-4" /> },
+    { label: "Academic Structure", href: "/admin/structure", icon: <Layers className="h-4 w-4" /> },
+    { label: "Project Management", href: "/admin/projects", icon: <BookOpen className="h-4 w-4" /> },
+    { label: "Performance Analytics", href: "/admin/analytics", icon: <BarChart3 className="h-4 w-4" /> },
+    { label: "Settings & Data", href: "/admin/settings", icon: <Settings className="h-4 w-4" /> },
+  ],
+  recruiter: [
+    { label: "Company Overview", href: "/recruiter", icon: <LayoutDashboard className="h-4 w-4" /> },
+    { label: "Job Management", href: "/recruiter/jobs", icon: <Briefcase className="h-4 w-4" /> },
+    { label: "Candidate Discovery", href: "/recruiter/candidates", icon: <Users className="h-4 w-4" /> },
+    { label: "Applications", href: "/recruiter/applications", icon: <FileCheck2 className="h-4 w-4" /> },
+    { label: "Interview Management", href: "/recruiter/interviews", icon: <Calendar className="h-4 w-4" /> },
+  ],
+};
+
+const ROLE_LABELS: Record<UserRole, string> = {
+  student: "Student Portal",
+  teacher: "Teacher Portal",
+  parent: "Parent Portal",
+  counsellor: "Counsellor Portal",
+  admin: "Institution Admin",
+  recruiter: "Recruiter Portal",
+};
+
+export function PortalShell({
+  role,
+  children,
+}: {
+  role: UserRole;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const reduce = useReducedMotion();
+  const {
+    db,
+    session,
+    quickLoginRole,
+    logout,
+    markNotificationRead,
+    dismissNotification,
+    markAllNotificationsRead,
+  } = usePhoenix();
+
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [notifOpen, setNotifOpen] = useState(false);
+
+  const activeAccount =
+    db.accounts.find((a) => a.role === (session?.role === role ? role : role)) ?? db.accounts[0];
+
+  const roleNotifications = db.notifications.filter(
+    (n) => n.recipientRole === role || n.recipientRole === "all"
+  );
+  const unreadCount = roleNotifications.filter((n) => !n.read).length;
+
+  const navItems = ROLE_NAVS[role];
+
+  const handleSwitchRole = (targetRole: UserRole) => {
+    quickLoginRole(targetRole);
+    router.push(`/${targetRole}`);
+  };
+
+  const SidebarContent = (
+    <div className="flex flex-col h-full bg-white border-r border-phoenix-100">
+      <div className="p-5 border-b border-phoenix-100">
+        <Link href="/" className="flex items-center gap-2.5 group">
+          <div className="h-9 w-9 rounded-xl bg-phoenix-gradient flex items-center justify-center text-white font-bold shadow-sm">
+            P
+          </div>
+          <div>
+            <p className="text-sm font-extrabold tracking-tight text-navy font-display">
+              PROJECT PHOENIX
+            </p>
+            <p className="text-[11px] font-medium text-phoenix-600">{ROLE_LABELS[role]}</p>
+          </div>
+        </Link>
+      </div>
+
+      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        {navItems.map((item) => {
+          const isActive =
+            item.href === `/${role}`
+              ? pathname === item.href
+              : pathname === item.href || pathname.startsWith(`${item.href}/`);
+          return (
+            <Link
+              key={item.href}
+              href={item.href}
+              onClick={() => setMobileOpen(false)}
+              className={`relative flex items-center gap-3 rounded-xl px-3.5 py-2.5 text-sm font-medium transition-colors ${
+                isActive ? "text-phoenix-800 font-semibold" : "text-navy-600 hover:text-navy hover:bg-lavender-50"
+              }`}
+            >
+              {isActive && (
+                <motion.div
+                  layoutId={`activeNav-${role}`}
+                  transition={{ type: "spring", stiffness: 380, damping: 30 }}
+                  className="absolute inset-0 rounded-xl bg-phoenix-100/90 border border-phoenix-200/70 -z-0"
+                />
+              )}
+              <span className="relative z-10">{item.icon}</span>
+              <span className="relative z-10 truncate">{item.label}</span>
+            </Link>
+          );
+        })}
+      </nav>
+
+      <div className="p-4 border-t border-phoenix-100 bg-lavender-50/60 space-y-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="h-9 w-9 rounded-full bg-phoenix-gradient text-white text-xs font-bold flex items-center justify-center shrink-0">
+            {activeAccount?.avatarInitials ?? "PX"}
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-bold text-navy truncate">{activeAccount?.name}</p>
+            <p className="text-[11px] text-navy-500 truncate">{activeAccount?.title}</p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <Link
+            href="/"
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-phoenix-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-navy-700 hover:bg-phoenix-50"
+          >
+            <Home className="h-3.5 w-3.5" />
+            Landing
+          </Link>
+          <button
+            type="button"
+            onClick={() => {
+              logout();
+              router.push("/login");
+            }}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-phoenix-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Switch/Exit
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-lavender-50 flex">
+      {/* Desktop Sidebar */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen no-print">
+        {SidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      <AnimatePresence>
+        {mobileOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setMobileOpen(false)}
+              className="fixed inset-0 bg-phoenix-950/40 backdrop-blur-sm"
+            />
+            <motion.div
+              initial={{ x: -280 }}
+              animate={{ x: 0 }}
+              exit={{ x: -280 }}
+              transition={{ duration: 0.22 }}
+              className="relative z-10 w-72 h-full"
+            >
+              {SidebarContent}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Main Content */}
+      <div className="flex-1 min-w-0 flex flex-col">
+        {/* Top Header */}
+        <header className="sticky top-0 z-30 bg-white/85 backdrop-blur-md border-b border-phoenix-100 px-4 sm:px-8 py-3 flex items-center justify-between gap-3 no-print">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setMobileOpen(true)}
+              className="lg:hidden rounded-xl border border-phoenix-200 p-2 text-navy hover:bg-phoenix-50"
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+            <div className="hidden sm:flex items-center gap-2 rounded-full bg-phoenix-50 border border-phoenix-200 px-3 py-1 text-xs font-medium text-phoenix-800">
+              <ShieldCheck className="h-3.5 w-3.5 text-phoenix-600" />
+              <span>Demo Mode · Local Persistence · Deterministic AI</span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {/* Quick Role Switcher for Competition Evaluation */}
+            <label className="sr-only" htmlFor="quick-role-switch">
+              Switch Demo Role
+            </label>
+            <select
+              id="quick-role-switch"
+              value={role}
+              onChange={(e) => handleSwitchRole(e.target.value as UserRole)}
+              className="rounded-xl border border-phoenix-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+            >
+              <option value="student">Role: Student (Aarav · Class 10)</option>
+              <option value="teacher">Role: Teacher (Meera Nair)</option>
+              <option value="parent">Role: Parent (Rajesh Sharma)</option>
+              <option value="counsellor">Role: Counsellor (Dr. Kavita Rao)</option>
+              <option value="admin">Role: Institution Admin</option>
+              <option value="recruiter">Role: Recruiter (NovaPay Labs)</option>
+            </select>
+
+            {/* Notification Center Button */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setNotifOpen((v) => !v)}
+                className="relative rounded-xl border border-phoenix-200 bg-white p-2 text-navy-700 hover:bg-phoenix-50 transition"
+                aria-label="Notifications"
+              >
+                <Bell className="h-4 w-4" />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-1 -right-1 h-4 min-w-[16px] rounded-full bg-phoenix-600 px-1 text-[10px] font-bold text-white flex items-center justify-center">
+                    {unreadCount}
+                  </span>
+                )}
+              </button>
+
+              <AnimatePresence>
+                {notifOpen && (
+                  <motion.div
+                    initial={{ opacity: 0, y: 8, scale: 0.97 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={{ opacity: 0, y: 6, scale: 0.97 }}
+                    transition={{ duration: 0.16 }}
+                    className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-phoenix-200 bg-white shadow-2xl overflow-hidden z-50"
+                  >
+                    <div className="px-4 py-3 bg-lavender-50 border-b border-phoenix-100 flex items-center justify-between">
+                      <span className="text-xs font-bold text-navy uppercase tracking-wider">
+                        Notifications ({unreadCount} unread)
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => markAllNotificationsRead(role)}
+                        className="text-xs font-semibold text-phoenix-700 hover:underline inline-flex items-center gap-1"
+                      >
+                        <Check className="h-3 w-3" />
+                        Mark all read
+                      </button>
+                    </div>
+                    <div className="max-h-80 overflow-y-auto divide-y divide-phoenix-100">
+                      {roleNotifications.length === 0 ? (
+                        <p className="p-6 text-center text-xs text-navy-500">
+                          You are all caught up!
+                        </p>
+                      ) : (
+                        roleNotifications.map((n) => (
+                          <div
+                            key={n.id}
+                            className={`p-3.5 flex items-start gap-2.5 ${
+                              n.read ? "bg-white" : "bg-phoenix-50/50"
+                            }`}
+                          >
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                {!n.read && (
+                                  <span className="h-2 w-2 rounded-full bg-phoenix-600 shrink-0" />
+                                )}
+                                <p className="text-xs font-bold text-navy truncate">{n.title}</p>
+                              </div>
+                              <p className="text-xs text-navy-600 mt-0.5 leading-relaxed">
+                                {n.message}
+                              </p>
+                              <div className="flex items-center gap-3 mt-1.5">
+                                {n.actionHref && (
+                                  <Link
+                                    href={n.actionHref}
+                                    onClick={() => {
+                                      markNotificationRead(n.id);
+                                      setNotifOpen(false);
+                                    }}
+                                    className="text-[11px] font-semibold text-phoenix-700 hover:underline"
+                                  >
+                                    Open
+                                  </Link>
+                                )}
+                                {!n.read && (
+                                  <button
+                                    type="button"
+                                    onClick={() => markNotificationRead(n.id)}
+                                    className="text-[11px] text-navy-500 hover:text-navy"
+                                  >
+                                    Mark read
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => dismissNotification(n.id)}
+                              className="text-navy-400 hover:text-rose-600 p-1 rounded"
+                              aria-label="Dismiss"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          </div>
+        </header>
+
+        {/* Page Content with subtle transition */}
+        <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
+          <motion.div
+            key={pathname}
+            initial={reduce ? { opacity: 1 } : { opacity: 0, y: 8 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.25 }}
+            className="space-y-6"
+          >
+            {children}
+          </motion.div>
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,55 @@
+"use client";
+
+import React from "react";
+import { MessageSquareHeart } from "lucide-react";
+import { PortalShell } from "@/components/layout/PortalShell";
+import { PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
+import { usePhoenix } from "@/context/PhoenixContext";
+
+export default function TeacherFeedbackPage() {
+  const { db } = usePhoenix();
+  const reviewed = db.studentProjects.filter((sp) => sp.teacherReview);
+
+  return (
+    <PortalShell role="teacher">
+      <PageHeader
+        badge="Educator Review Log"
+        title="Feedback Management"
+        description="Audit trail of all verified project approvals and revision requests issued to students."
+      />
+
+      <div className="space-y-4">
+        {reviewed.map((sp) => {
+          const st = db.students.find((s) => s.id === sp.studentId);
+          const pr = db.projects.find((p) => p.id === sp.projectId);
+          return (
+            <HoverLiftCard key={sp.id} className="p-5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <MessageSquareHeart className="h-4 w-4 text-phoenix-600" />
+                  <span className="text-sm font-bold text-navy">
+                    {st?.name} · {pr?.title}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-extrabold text-phoenix-700">
+                    {sp.teacherReview?.finalScore}/100
+                  </span>
+                  <ProjectStatusBadge status={sp.status} />
+                </div>
+              </div>
+              <p className="text-xs text-navy-700 leading-relaxed">
+                &ldquo;{sp.teacherReview?.feedback}&rdquo;
+              </p>
+              <p className="text-[11px] text-navy-500">
+                Reviewed by {sp.teacherReview?.teacherName} on{" "}
+                {sp.teacherReview?.reviewedAt.slice(0, 10)}
+              </p>
+            </HoverLiftCard>
+          );
+        })}
+      </div>
+    </PortalShell>
+  );
+}
