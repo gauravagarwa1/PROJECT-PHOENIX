@@ -102,6 +102,22 @@ The tests cover seeded data, deterministic evaluation, student submission and te
 
 The repository is configured as a Next.js app and can be imported into Vercel. The demo build does not require a third-party AI API key. Review the persistence and authentication limitations above before using it with anything beyond sample data.
 
-## Screenshots
+## Browser screenshots
 
-Browser screenshots of the landing page, role selector, and demo portal will be saved under `docs/screenshots/` after the repository's screenshot capture job completes. Only images captured from the rendered application will be linked here.
+These screenshots were captured from the running Next.js application using Chromium/Playwright after the automated test suite and production build completed. The student portal capture uses the seeded demonstration persona and sample records.
+
+**Landing page**
+
+![Project Phoenix landing page](docs/screenshots/01-phoenix-landing.png)
+
+**Curriculum explorer**
+
+![Project Phoenix curriculum explorer](docs/screenshots/02-curriculum-explorer.png)
+
+**Demo role selector**
+
+![Project Phoenix demo role selector](docs/screenshots/03-demo-role-selector.png)
+
+**Student dashboard**
+
+![Project Phoenix student dashboard](docs/screenshots/04-student-dashboard-demo.png)
