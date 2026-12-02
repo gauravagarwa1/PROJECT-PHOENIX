@@ -87,6 +87,14 @@ export const PhoenixRepository = {
     if (!isBrowser()) return;
     try {
       window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
+      // Sync asynchronously to dynamic Next.js server persistence
+      if (typeof fetch === "function") {
+        void fetch("/api/phoenix", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ db }),
+        }).catch(() => {});
+      }
     } catch {
       // Ignore quota failures gracefully
     }
@@ -94,7 +102,20 @@ export const PhoenixRepository = {
 
   resetDemoData(): PhoenixDatabase {
     const fresh = createSeedDatabase();
-    this.saveDatabase(fresh);
+    if (isBrowser()) {
+      try {
+        window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(fresh));
+        if (typeof fetch === "function") {
+          void fetch("/api/phoenix", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "reset" }),
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    }
     return fresh;
   },
 
