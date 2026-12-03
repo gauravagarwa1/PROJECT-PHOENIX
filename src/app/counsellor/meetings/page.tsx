@@ -6,10 +6,11 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveCounsellor } from "@/lib/studentHelpers";
 
 export default function CounsellorMeetingsPage() {
-  const { db, scheduleGuidanceMeeting, completeGuidanceMeeting } = usePhoenix();
-  const counsellor = db.counsellors[0];
+  const { db, session, scheduleGuidanceMeeting, completeGuidanceMeeting } = usePhoenix();
+  const counsellor = getActiveCounsellor(db, session);
 
   const [studentId, setStudentId] = useState("stu-aarav");
   const [title, setTitle] = useState("Career & Project Reflection Check-in");

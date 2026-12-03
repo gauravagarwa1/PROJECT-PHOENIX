@@ -6,11 +6,13 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveParent } from "@/lib/studentHelpers";
 import { computeCareerRecommendations, computeStreamEvidence } from "@/services/recommendationService";
 
 export default function ParentCareersPage() {
-  const { db } = usePhoenix();
-  const child = db.students.find((s) => s.id === db.parents[0].childStudentId) ?? db.students[0];
+  const { db, session } = usePhoenix();
+  const parent = getActiveParent(db, session);
+  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
   const careers = computeCareerRecommendations(child, db.careers).slice(0, 4);
   const streams = computeStreamEvidence(child, db.studentProjects);
 

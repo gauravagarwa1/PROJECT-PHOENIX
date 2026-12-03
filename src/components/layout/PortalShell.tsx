@@ -127,6 +127,7 @@ export function PortalShell({
   const {
     db,
     session,
+    syncStatus,
     quickLoginRole,
     logout,
     markNotificationRead,
@@ -138,17 +139,25 @@ export function PortalShell({
   const [notifOpen, setNotifOpen] = useState(false);
 
   const activeAccount =
-    db.accounts.find((a) => a.role === (session?.role === role ? role : role)) ?? db.accounts[0];
+    (session?.role === role
+      ? db.accounts.find((a) => a.id === session.accountId)
+      : undefined) ??
+    db.accounts.find((a) => a.role === role) ??
+    db.accounts[0];
 
   const roleNotifications = db.notifications.filter(
-    (n) => n.recipientRole === role || n.recipientRole === "all"
+    (n) =>
+      (n.recipientRole === role || n.recipientRole === "all") &&
+      (!n.recipientProfileId ||
+        !activeAccount?.linkedProfileId ||
+        n.recipientProfileId === activeAccount.linkedProfileId)
   );
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
 
   const navItems = ROLE_NAVS[role];
 
-  const handleSwitchRole = (targetRole: UserRole) => {
-    quickLoginRole(targetRole);
+  const handleSwitchRole = async (targetRole: UserRole) => {
+    await quickLoginRole(targetRole);
     router.push(`/${targetRole}`);
   };
 
@@ -217,14 +226,14 @@ export function PortalShell({
           </Link>
           <button
             type="button"
-            onClick={() => {
-              logout();
+            onClick={async () => {
+              await logout();
               router.push("/login");
             }}
             className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg border border-phoenix-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-rose-700 hover:bg-rose-50"
           >
             <LogOut className="h-3.5 w-3.5" />
-            Switch/Exit
+            Sign Out
           </button>
         </div>
       </div>
@@ -276,8 +285,16 @@ export function PortalShell({
               <Menu className="h-5 w-5" />
             </button>
             <div className="hidden sm:flex items-center gap-2 rounded-full bg-phoenix-50 border border-phoenix-200 px-3 py-1 text-xs font-medium text-phoenix-800">
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  syncStatus === "live" ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                }`}
+              />
               <ShieldCheck className="h-3.5 w-3.5 text-phoenix-600" />
-              <span>Demo Mode · Local Persistence · Deterministic AI</span>
+              <span>
+                {syncStatus === "live" ? "Real-Time Server Sync" : "Local Sync"} ·{" "}
+                {session && !session.isDemo ? session.email : "Sandbox / Demo"}
+              </span>
             </div>
           </div>
 

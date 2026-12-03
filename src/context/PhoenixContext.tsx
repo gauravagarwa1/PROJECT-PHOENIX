@@ -1,12 +1,12 @@
 "use client";
 
-import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { DemoSession, PhoenixRepository } from "@/services/phoenixRepository";
 import {
+  AcademicStageId,
   ApplicationStatus,
   CareerPrepProgress,
   CriterionScores,
-  DemoAccount,
   GuidanceMeeting,
   InterviewRecord,
   JobPosting,
@@ -26,13 +26,38 @@ export interface ToastMessage {
   variant: "success" | "error" | "info";
 }
 
+export interface RegisterPayload {
+  name: string;
+  email: string;
+  password: string;
+  role: UserRole;
+  institution?: string;
+  location?: string;
+  classOrYear?: string;
+  stageId?: AcademicStageId;
+  age?: number;
+  primaryInterest?: string;
+  childEmail?: string;
+  relation?: string;
+  companyName?: string;
+  industry?: string;
+}
+
 interface PhoenixContextValue {
   db: PhoenixDatabase;
   session: DemoSession | null;
   isHydrated: boolean;
-  loginWithCredentials: (email: string, password: string) => { ok: boolean; error?: string; role?: UserRole };
-  quickLoginRole: (role: UserRole) => DemoSession | null;
-  logout: () => void;
+  syncStatus: "live" | "syncing" | "local";
+  loginWithCredentials: (
+    email: string,
+    password: string
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  registerAccount: (
+    payload: RegisterPayload
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  quickLoginRole: (role: UserRole) => Promise<DemoSession | null>;
+  logout: () => Promise<void>;
+  refreshFromServer: () => Promise<void>;
   addToast: (toast: Omit<ToastMessage, "id">) => void;
   resetDemoData: () => void;
   importJsonData: (jsonText: string) => { ok: boolean; error?: string };
@@ -110,15 +135,112 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
   const [db, setDb] = useState<PhoenixDatabase>(() => PhoenixRepository.loadDatabase());
   const [session, setSession] = useState<DemoSession | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<"live" | "syncing" | "local">("syncing");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const lastRevisionRef = useRef<number>(db.revision ?? 0);
+
+  const refreshFromServer = useCallback(async () => {
+    try {
+      const res = await fetch("/api/phoenix", { cache: "no-store" });
+      if (!res.ok) return;
+      const data = (await res.json()) as {
+        ok?: boolean;
+        revision?: number;
+        db?: PhoenixDatabase;
+      };
+      if (data.ok && data.db) {
+        lastRevisionRef.current = data.revision ?? data.db.revision ?? 1;
+        setDb(data.db);
+        if (typeof window !== "undefined") {
+          window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(data.db));
+        }
+        setSyncStatus("live");
+      }
+    } catch {
+      setSyncStatus("local");
+    }
+  }, []);
 
   useEffect(() => {
-    const loadedDb = PhoenixRepository.loadDatabase();
-    const loadedSession = PhoenixRepository.loadSession();
-    setDb(loadedDb);
-    setSession(loadedSession);
-    setIsHydrated(true);
-  }, []);
+    let active = true;
+    const localSession = PhoenixRepository.loadSession();
+    setSession(localSession);
+
+    const bootstrap = async () => {
+      try {
+        const [meRes, dbRes] = await Promise.all([
+          fetch("/api/auth/me", { cache: "no-store" }),
+          fetch("/api/phoenix", { cache: "no-store" }),
+        ]);
+
+        if (!active) return;
+
+        if (meRes.ok) {
+          const meData = (await meRes.json()) as {
+            authenticated?: boolean;
+            session?: DemoSession | null;
+          };
+          if (meData.authenticated && meData.session) {
+            PhoenixRepository.saveSessionDirect(meData.session);
+            setSession(meData.session);
+          }
+        }
+
+        if (dbRes.ok) {
+          const dbData = (await dbRes.json()) as {
+            ok?: boolean;
+            revision?: number;
+            db?: PhoenixDatabase;
+          };
+          if (dbData.ok && dbData.db) {
+            lastRevisionRef.current = dbData.revision ?? dbData.db.revision ?? 1;
+            setDb(dbData.db);
+            window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(dbData.db));
+            setSyncStatus("live");
+          }
+        }
+      } catch {
+        setSyncStatus("local");
+      } finally {
+        if (active) setIsHydrated(true);
+      }
+    };
+
+    void bootstrap();
+
+    // Real-time Server-Sent Events subscription + periodic resilience sync
+    let es: EventSource | null = null;
+    if (typeof window !== "undefined" && typeof EventSource !== "undefined") {
+      es = new EventSource("/api/events");
+      es.addEventListener("connected", () => {
+        if (active) setSyncStatus("live");
+      });
+      es.addEventListener("db-updated", (ev) => {
+        if (!active) return;
+        try {
+          const info = JSON.parse((ev as MessageEvent).data) as { revision?: number };
+          if (!info.revision || info.revision > lastRevisionRef.current) {
+            void refreshFromServer();
+          }
+        } catch {
+          void refreshFromServer();
+        }
+      });
+      es.onerror = () => {
+        if (active) setSyncStatus("local");
+      };
+    }
+
+    const pollInterval = setInterval(() => {
+      if (active) void refreshFromServer();
+    }, 8000);
+
+    return () => {
+      active = false;
+      clearInterval(pollInterval);
+      if (es) es.close();
+    };
+  }, [refreshFromServer]);
 
   const addToast = useCallback((toast: Omit<ToastMessage, "id">) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -129,54 +251,147 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const loginWithCredentials = useCallback(
-    (email: string, password: string) => {
-      const normalized = email.trim().toLowerCase();
-      const account: DemoAccount | undefined = db.accounts.find(
-        (a) => a.email.toLowerCase() === normalized && a.password === password
-      );
-      if (!account) {
-        return { ok: false, error: "Invalid demo email or password. Password for all accounts is Phoenix123." };
+    async (email: string, password: string) => {
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          session?: DemoSession;
+          db?: PhoenixDatabase;
+        };
+        if (!res.ok || !data.ok || !data.session) {
+          return { ok: false, error: data.error ?? "Invalid email or password." };
+        }
+        if (typeof window !== "undefined") {
+          window.localStorage.removeItem("phoenix_active_student_id");
+        }
+        PhoenixRepository.saveSessionDirect(data.session);
+        setSession(data.session);
+        if (data.db) {
+          lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
+          setDb(data.db);
+        }
+        addToast({
+          title: `Signed in as ${data.session.name}`,
+          description: `Active portal: ${data.session.role.toUpperCase()}`,
+          variant: "success",
+        });
+        return { ok: true, role: data.session.role };
+      } catch {
+        return { ok: false, error: "Network error while signing in." };
       }
-      const saved = PhoenixRepository.saveSession(account);
-      setSession(saved);
-      addToast({
-        title: `Signed in as ${account.name}`,
-        description: `Active demo portal: ${account.role.toUpperCase()}`,
-        variant: "success",
-      });
-      return { ok: true, role: account.role };
     },
-    [db.accounts, addToast]
+    [addToast]
+  );
+
+  const registerAccount = useCallback(
+    async (payload: RegisterPayload) => {
+      try {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          session?: DemoSession;
+          db?: PhoenixDatabase;
+        };
+        if (!res.ok || !data.ok || !data.session) {
+          return { ok: false, error: data.error ?? "Could not create account." };
+        }
+        if (typeof window !== "undefined") {
+          window.localStorage.removeItem("phoenix_active_student_id");
+        }
+        PhoenixRepository.saveSessionDirect(data.session);
+        setSession(data.session);
+        if (data.db) {
+          lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
+          setDb(data.db);
+          if (typeof window !== "undefined") {
+            window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(data.db));
+          }
+        }
+        addToast({
+          title: `Account Created! Welcome, ${data.session.name}`,
+          description: `Your real-time ${data.session.role} portal is ready.`,
+          variant: "success",
+        });
+        return { ok: true, role: data.session.role };
+      } catch {
+        return { ok: false, error: "Network error while creating account." };
+      }
+    },
+    [addToast]
   );
 
   const quickLoginRole = useCallback(
-    (role: UserRole) => {
+    async (role: UserRole) => {
+      try {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ quickDemoRole: role }),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          session?: DemoSession;
+          db?: PhoenixDatabase;
+        };
+        if (res.ok && data.ok && data.session) {
+          if (typeof window !== "undefined") {
+            window.localStorage.removeItem("phoenix_active_student_id");
+          }
+          PhoenixRepository.saveSessionDirect(data.session);
+          setSession(data.session);
+          if (data.db) {
+            setDb(data.db);
+          }
+          addToast({
+            title: `Entered ${role.charAt(0).toUpperCase() + role.slice(1)} Portal`,
+            description: `Signed in as ${data.session.name}`,
+            variant: "success",
+          });
+          return data.session;
+        }
+      } catch {
+        // Fallback to local demo account
+      }
       const account = db.accounts.find((a) => a.role === role);
       if (!account) return null;
       const saved = PhoenixRepository.saveSession(account);
       setSession(saved);
-      addToast({
-        title: `Entered ${role.charAt(0).toUpperCase() + role.slice(1)} Portal`,
-        description: `Signed in as ${account.name}`,
-        variant: "success",
-      });
       return saved;
     },
     [db.accounts, addToast]
   );
 
-  const logout = useCallback(() => {
+  const logout = useCallback(async () => {
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } catch {
+      // Ignore network errors on sign out
+    }
     PhoenixRepository.clearSession();
+    if (typeof window !== "undefined") {
+      window.localStorage.removeItem("phoenix_active_student_id");
+    }
     setSession(null);
-    addToast({ title: "Signed out of demo session", variant: "info" });
+    addToast({ title: "Signed out cleanly", variant: "info" });
   }, [addToast]);
 
   const resetDemoData = useCallback(() => {
     const fresh = PhoenixRepository.resetDemoData();
     setDb(fresh);
     addToast({
-      title: "Demo data reset",
-      description: "Restored all default Phoenix seeded records.",
+      title: "Platform data reset",
+      description: "Restored default Phoenix records across client & server.",
       variant: "info",
     });
   }, [addToast]);
@@ -188,7 +403,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         setDb(res.db);
         addToast({
           title: "JSON data imported",
-          description: "Workspace state restored from file.",
+          description: "Workspace state restored and synced.",
           variant: "success",
         });
         return { ok: true };
@@ -203,12 +418,9 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     return PhoenixRepository.exportDatabaseJson(db);
   }, [db]);
 
-  const toggleBookmark = useCallback(
-    (studentId: string, projectId: string) => {
-      setDb((prev) => PhoenixRepository.toggleBookmark(prev, studentId, projectId));
-    },
-    []
-  );
+  const toggleBookmark = useCallback((studentId: string, projectId: string) => {
+    setDb((prev) => PhoenixRepository.toggleBookmark(prev, studentId, projectId));
+  }, []);
 
   const startProject = useCallback(
     (studentId: string, projectId: string) => {
@@ -218,12 +430,9 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     [addToast]
   );
 
-  const toggleMilestone = useCallback(
-    (studentId: string, projectId: string, milestoneId: string) => {
-      setDb((prev) => PhoenixRepository.toggleMilestone(prev, studentId, projectId, milestoneId));
-    },
-    []
-  );
+  const toggleMilestone = useCallback((studentId: string, projectId: string, milestoneId: string) => {
+    setDb((prev) => PhoenixRepository.toggleMilestone(prev, studentId, projectId, milestoneId));
+  }, []);
 
   const saveOrSubmitProject = useCallback(
     (params: {
@@ -243,11 +452,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       addToast({
         title:
           params.mode === "draft"
-            ? "Draft saved locally"
-            : "Submission evaluated by AI Demo Engine",
+            ? "Draft saved & synced"
+            : "Submission evaluated by AI Engine",
         description:
           params.mode === "submit"
-            ? "Provisional AI feedback is ready and sent to your teacher for review."
+            ? "Provisional AI feedback is ready and sent to your teacher in real time."
             : "You can return anytime to finish and submit.",
         variant: "success",
       });
@@ -273,7 +482,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
             : "Submission Returned for Improvement",
         description:
           params.decision === "approved"
-            ? "Student portfolio, skill levels, certificate, and parent report updated."
+            ? "Student portfolio, skill levels, certificate, and parent report synced."
             : "Student has been notified with your revision feedback.",
         variant: params.decision === "approved" ? "success" : "info",
       });
@@ -362,7 +571,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       notes?: string;
     }) => {
       setDb((prev) => PhoenixRepository.scheduleInterview(prev, params));
-      addToast({ title: "Demo interview scheduled", variant: "success" });
+      addToast({ title: "Interview scheduled", variant: "success" });
     },
     [addToast]
   );
@@ -383,10 +592,13 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     [addToast]
   );
 
-  const completeGuidanceMeeting = useCallback((meetingId: string, summaryNotes: string) => {
-    setDb((prev) => PhoenixRepository.completeGuidanceMeeting(prev, meetingId, summaryNotes));
-    addToast({ title: "Guidance meeting notes saved", variant: "success" });
-  }, [addToast]);
+  const completeGuidanceMeeting = useCallback(
+    (meetingId: string, summaryNotes: string) => {
+      setDb((prev) => PhoenixRepository.completeGuidanceMeeting(prev, meetingId, summaryNotes));
+      addToast({ title: "Guidance meeting notes saved", variant: "success" });
+    },
+    [addToast]
+  );
 
   const createCustomProject = useCallback(
     (project: Omit<ProjectDefinition, "id">) => {
@@ -430,9 +642,12 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         db,
         session,
         isHydrated,
+        syncStatus,
         loginWithCredentials,
+        registerAccount,
         quickLoginRole,
         logout,
+        refreshFromServer,
         addToast,
         resetDemoData,
         importJsonData,

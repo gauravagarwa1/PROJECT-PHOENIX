@@ -46,13 +46,16 @@ export type ProjectWorkflowStatus =
 export interface DemoAccount {
   id: string;
   email: string;
-  password: string; // Demo only
+  password?: string; // Seeded demo convenience only; real accounts use passwordHash
+  passwordHash?: string; // scrypt salted hash (`salt:hash`)
+  isDemo?: boolean;
   role: UserRole;
   name: string;
   title: string;
   avatarInitials: string;
   linkedProfileId: string;
   institution?: string;
+  createdAt?: string;
 }
 
 export interface RubricCriterion {
@@ -418,6 +421,8 @@ export interface NotificationItem {
 
 export interface PhoenixDatabase {
   version: number;
+  revision?: number;
+  updatedAt?: string;
   seededAt: string;
   accounts: DemoAccount[];
   students: StudentProfile[];

@@ -14,10 +14,12 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveParent } from "@/lib/studentHelpers";
 
 export default function ParentSkillsPage() {
-  const { db } = usePhoenix();
-  const child = db.students.find((s) => s.id === db.parents[0].childStudentId) ?? db.students[0];
+  const { db, session } = usePhoenix();
+  const parent = getActiveParent(db, session);
+  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
 
   const interestData = child.interests.map((i) => ({ domain: i.domain, score: i.score }));
 

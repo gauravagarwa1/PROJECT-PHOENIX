@@ -7,10 +7,11 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { MetricCard, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, StaggerGrid, StaggerItem } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveParent } from "@/lib/studentHelpers";
 
 export default function ParentOverviewPage() {
-  const { db } = usePhoenix();
-  const parent = db.parents[0];
+  const { db, session } = usePhoenix();
+  const parent = getActiveParent(db, session);
   const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
   const childProjects = db.studentProjects.filter((sp) => sp.studentId === child.id);
   const approved = childProjects.filter((sp) => sp.status === "approved");

@@ -9,6 +9,13 @@ import {
   computeStreamEvidence,
   getEligibleRecruiterCandidates,
 } from "@/services/recommendationService";
+import {
+  hashPassword,
+  signSessionToken,
+  verifyPassword,
+  verifySessionToken,
+} from "@/lib/auth";
+import { sanitizeDatabaseForClient } from "@/lib/serverDb";
 
 describe("PROJECT PHOENIX — Seed Integrity & Core Workflows", () => {
   it("seeds all 6 demo roles, Aarav Sharma (Class 10), and >= 25 realistic projects", () => {
@@ -241,5 +248,40 @@ describe("PROJECT PHOENIX — LocalStorage Recovery & Anti-Duplicate Seeding", (
     const recovered = PhoenixRepository.loadDatabase();
     expect(recovered.projects.length).toBe(count);
     expect(recovered.students.some((s) => s.id === "stu-aarav")).toBe(true);
+  });
+});
+
+describe("PROJECT PHOENIX — Real-World Auth, Signed Cookies & Sanitization", () => {
+  it("hashes passwords with scrypt salts and verifies/rejects accurately", () => {
+    const hash = hashPassword("StrongPass2026!");
+    expect(hash.includes(":")).toBe(true);
+    expect(verifyPassword("StrongPass2026!", hash)).toBe(true);
+    expect(verifyPassword("WrongPass!", hash)).toBe(false);
+  });
+
+  it("signs and verifies HMAC session tokens and rejects tampered tokens", () => {
+    const token = signSessionToken({
+      accountId: "acc-real-1",
+      role: "student",
+      email: "riya@school.edu",
+      name: "Riya",
+      linkedProfileId: "stu-real-1",
+      isDemo: false,
+    });
+    const decoded = verifySessionToken(token);
+    expect(decoded?.email).toBe("riya@school.edu");
+    expect(decoded?.role).toBe("student");
+
+    const tampered = `${token.slice(0, -3)}xyz`;
+    expect(verifySessionToken(tampered)).toBeNull();
+  });
+
+  it("strips password and passwordHash before sending DB to browser clients", () => {
+    const db = createSeedDatabase();
+    db.accounts[0].passwordHash = hashPassword("Secret123");
+    const safe = sanitizeDatabaseForClient(db);
+    expect(safe.accounts.every((a) => a.passwordHash === undefined && a.password === undefined)).toBe(
+      true
+    );
   });
 });

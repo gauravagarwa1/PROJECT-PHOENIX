@@ -7,10 +7,11 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { MetricCard, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, StaggerGrid, StaggerItem } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveCounsellor } from "@/lib/studentHelpers";
 
 export default function CounsellorOverviewPage() {
-  const { db } = usePhoenix();
-  const counsellor = db.counsellors[0];
+  const { db, session } = usePhoenix();
+  const counsellor = getActiveCounsellor(db, session);
   const needsGuidance = db.students.filter((s) => s.needsGuidance);
   const scheduledMeetings = db.guidanceMeetings.filter((m) => m.status === "scheduled");
 

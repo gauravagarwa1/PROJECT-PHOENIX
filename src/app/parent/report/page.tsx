@@ -6,11 +6,13 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveParent } from "@/lib/studentHelpers";
 import { computeCareerRecommendations } from "@/services/recommendationService";
 
 export default function ParentAnnualReportPage() {
-  const { db } = usePhoenix();
-  const child = db.students.find((s) => s.id === db.parents[0].childStudentId) ?? db.students[0];
+  const { db, session } = usePhoenix();
+  const parent = getActiveParent(db, session);
+  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
 
   const approved = db.studentProjects.filter(
     (sp) => sp.studentId === child.id && sp.status === "approved"

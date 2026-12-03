@@ -28,6 +28,7 @@ export interface DemoSession {
   email: string;
   name: string;
   linkedProfileId: string;
+  isDemo?: boolean;
   loggedInAt: string;
 }
 
@@ -162,8 +163,16 @@ export const PhoenixRepository = {
       email: account.email,
       name: account.name,
       linkedProfileId: account.linkedProfileId,
+      isDemo: Boolean(account.isDemo),
       loggedInAt: new Date().toISOString(),
     };
+    if (isBrowser()) {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+    return session;
+  },
+
+  saveSessionDirect(session: DemoSession): DemoSession {
     if (isBrowser()) {
       window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
     }

@@ -35,12 +35,14 @@ import { MetricCard, PageHeader, ProjectStatusBadge } from "@/components/ui/Phoe
 import { computeCareerRecommendations } from "@/services/recommendationService";
 
 export default function StudentOverviewPage() {
-  const { db } = usePhoenix();
-  const [selectedStudentId, setSelectedStudentId] = useState<string>("stu-aarav");
+  const { db, session } = usePhoenix();
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() =>
+    getActiveStudent(db, session).id
+  );
 
   useEffect(() => {
-    setSelectedStudentId(getActiveStudent(db).id);
-  }, [db]);
+    setSelectedStudentId(getActiveStudent(db, session).id);
+  }, [db, session]);
 
   const student =
     db.students.find((s) => s.id === selectedStudentId) ?? db.students[0];

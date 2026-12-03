@@ -6,11 +6,12 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveTeacher } from "@/lib/studentHelpers";
 import { CriterionScores } from "@/types/phoenix";
 
 export default function TeacherSubmissionsPage() {
-  const { db, reviewSubmission } = usePhoenix();
-  const teacher = db.teachers[0];
+  const { db, session, reviewSubmission } = usePhoenix();
+  const teacher = getActiveTeacher(db, session);
 
   const submissions = db.studentProjects.filter(
     (sp) =>

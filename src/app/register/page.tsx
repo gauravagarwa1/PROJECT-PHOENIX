@@ -1,0 +1,382 @@
+"use client";
+
+import React, { useState } from "react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useForm } from "react-hook-form";
+import { zodResolver } from "@hookform/resolvers/zod";
+import { z } from "zod";
+import { motion, useReducedMotion } from "framer-motion";
+import {
+  ArrowLeft,
+  ArrowRight,
+  Briefcase,
+  CheckCircle2,
+  Compass,
+  GraduationCap,
+  Layers,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+  Users,
+} from "lucide-react";
+import { usePhoenix } from "@/context/PhoenixContext";
+import { AcademicStageId, UserRole } from "@/types/phoenix";
+
+const registerSchema = z.object({
+  name: z.string().min(2, "Enter your full name (at least 2 characters)"),
+  email: z.string().email("Enter a valid email address"),
+  password: z.string().min(6, "Password must be at least 6 characters"),
+  role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
+  institution: z.string().min(2, "Enter school, college, or organization name"),
+  location: z.string().optional(),
+  // Role-specific optional fields
+  stageId: z
+    .enum([
+      "stage_1_6_8",
+      "stage_2_9_10",
+      "stage_3_11_12",
+      "stage_4_graduation",
+      "stage_5_career_prep",
+      "stage_6_employment",
+    ])
+    .optional(),
+  classOrYear: z.string().optional(),
+  age: z.coerce.number().min(10).max(80).optional(),
+  primaryInterest: z.string().optional(),
+  childEmail: z.string().optional(),
+  relation: z.string().optional(),
+  companyName: z.string().optional(),
+  industry: z.string().optional(),
+});
+
+type RegisterFormValues = z.infer<typeof registerSchema>;
+
+const ROLE_CARDS: { role: UserRole; label: string; desc: string; icon: React.ReactNode }[] = [
+  { role: "student", label: "Student", desc: "Class 6 to Graduation", icon: <GraduationCap className="h-4 w-4" /> },
+  { role: "teacher", label: "Teacher", desc: "Mentor & Grade", icon: <UserCheck className="h-4 w-4" /> },
+  { role: "parent", label: "Parent", desc: "Child Growth Reports", icon: <Users className="h-4 w-4" /> },
+  { role: "counsellor", label: "Counsellor", desc: "Stream & Career Advice", icon: <Compass className="h-4 w-4" /> },
+  { role: "admin", label: "Admin", desc: "Institution Analytics", icon: <Layers className="h-4 w-4" /> },
+  { role: "recruiter", label: "Recruiter", desc: "Hire Opted-In Grads", icon: <Briefcase className="h-4 w-4" /> },
+];
+
+export default function RegisterPage() {
+  const router = useRouter();
+  const reduce = useReducedMotion();
+  const { registerAccount } = usePhoenix();
+  const [serverError, setServerError] = useState<string | null>(null);
+
+  const {
+    register,
+    handleSubmit,
+    watch,
+    setValue,
+    formState: { errors, isSubmitting },
+  } = useForm<RegisterFormValues>({
+    resolver: zodResolver(registerSchema),
+    defaultValues: {
+      role: "student",
+      institution: "Phoenix International School",
+      location: "Bengaluru, India",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+      primaryInterest: "Technology",
+      relation: "Parent",
+    },
+  });
+
+  const activeRole = watch("role");
+  const activeStage = watch("stageId") as AcademicStageId | undefined;
+
+  const onSubmit = async (vals: RegisterFormValues) => {
+    setServerError(null);
+    const res = await registerAccount(vals);
+    if (!res.ok || !res.role) {
+      setServerError(res.error ?? "Unable to create account.");
+      return;
+    }
+    router.push(`/${res.role}`);
+  };
+
+  return (
+    <div className="min-h-screen bg-phoenix-soft py-10 px-4 sm:px-6 lg:px-8 flex flex-col justify-center">
+      <div className="max-w-4xl mx-auto w-full space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-2 text-sm font-semibold text-navy-700 hover:text-phoenix-700"
+          >
+            <ArrowLeft className="h-4 w-4" />
+            Back to Project Phoenix
+          </Link>
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Real-Time Accounts · Salted Scrypt Auth & Signed Session
+          </span>
+        </div>
+
+        <motion.div
+          initial={reduce ? { opacity: 1 } : { opacity: 0, y: 14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3 }}
+          className="rounded-3xl border border-phoenix-200 bg-white p-6 sm:p-8 shadow-card-hover space-y-6"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-phoenix-100 pb-5">
+            <div className="flex items-center gap-3">
+              <div className="h-11 w-11 rounded-2xl bg-phoenix-gradient text-white flex items-center justify-center">
+                <UserPlus className="h-5 w-5" />
+              </div>
+              <div>
+                <h1 className="text-2xl font-extrabold text-navy font-display">
+                  Create Your Project Phoenix Account
+                </h1>
+                <p className="text-xs text-navy-600 mt-0.5">
+                  Start your live journey from Class 6 through Graduation & Consent-Based Employment.
+                </p>
+              </div>
+            </div>
+            <Link
+              href="/login"
+              className="text-xs font-bold text-phoenix-700 hover:underline"
+            >
+              Already have an account? Sign In →
+            </Link>
+          </div>
+
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
+            {/* Role Picker */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-navy mb-2.5">
+                1. Choose Your Ecosystem Role
+              </label>
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+                {ROLE_CARDS.map((card) => {
+                  const selected = activeRole === card.role;
+                  return (
+                    <button
+                      key={card.role}
+                      type="button"
+                      onClick={() => setValue("role", card.role, { shouldValidate: true })}
+                      className={`rounded-2xl border p-3 text-left transition ${
+                        selected
+                          ? "border-phoenix-500 bg-phoenix-50 shadow-card"
+                          : "border-phoenix-100 bg-white hover:bg-lavender-50"
+                      }`}
+                    >
+                      <div
+                        className={`h-8 w-8 rounded-xl flex items-center justify-center mb-2 ${
+                          selected
+                            ? "bg-phoenix-gradient text-white"
+                            : "bg-phoenix-100 text-phoenix-700"
+                        }`}
+                      >
+                        {card.icon}
+                      </div>
+                      <p className="text-xs font-bold text-navy">{card.label}</p>
+                      <p className="text-[10px] text-navy-500 mt-0.5">{card.desc}</p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Common Account Fields */}
+            <div className="grid sm:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">Full Name</label>
+                <input
+                  type="text"
+                  {...register("name")}
+                  placeholder="e.g., Riya Deshmukh"
+                  className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                />
+                {errors.name && <p className="text-xs text-rose-600 mt-1">{errors.name.message}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">Email Address</label>
+                <input
+                  type="email"
+                  {...register("email")}
+                  placeholder="you@institution.edu"
+                  className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                />
+                {errors.email && <p className="text-xs text-rose-600 mt-1">{errors.email.message}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">Password (min 6 chars)</label>
+                <input
+                  type="password"
+                  {...register("password")}
+                  placeholder="Create a secure password"
+                  className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                />
+                {errors.password && <p className="text-xs text-rose-600 mt-1">{errors.password.message}</p>}
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">
+                  {activeRole === "recruiter" ? "Company / Organization" : "School / University / Institution"}
+                </label>
+                <input
+                  type="text"
+                  {...register("institution")}
+                  className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                />
+                {errors.institution && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.institution.message}</p>
+                )}
+              </div>
+            </div>
+
+            {/* Role-specific Onboarding */}
+            {activeRole === "student" && (
+              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Academic Stage</label>
+                  <select
+                    {...register("stageId")}
+                    onChange={(e) => {
+                      const val = e.target.value as AcademicStageId;
+                      setValue("stageId", val);
+                      if (val === "stage_1_6_8") {
+                        setValue("classOrYear", "Class 7");
+                        setValue("age", 12);
+                      } else if (val === "stage_2_9_10") {
+                        setValue("classOrYear", "Class 10");
+                        setValue("age", 15);
+                      } else if (val === "stage_3_11_12") {
+                        setValue("classOrYear", "Class 12");
+                        setValue("age", 17);
+                      } else {
+                        setValue("classOrYear", "Graduation Final Year");
+                        setValue("age", 21);
+                      }
+                    }}
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs font-semibold text-navy"
+                  >
+                    <option value="stage_1_6_8">Stage 1 (Class 6–8)</option>
+                    <option value="stage_2_9_10">Stage 2 (Class 9–10)</option>
+                    <option value="stage_3_11_12">Stage 3 (Class 11–12)</option>
+                    <option value="stage_4_graduation">Stage 4 (Graduation)</option>
+                    <option value="stage_5_career_prep">Stage 5 (Career Prep)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Class / Year</label>
+                  <input
+                    type="text"
+                    {...register("classOrYear")}
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Age</label>
+                  <input
+                    type="number"
+                    {...register("age")}
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Top Interest</label>
+                  <select
+                    {...register("primaryInterest")}
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs font-semibold text-navy"
+                  >
+                    <option value="Technology">Technology</option>
+                    <option value="Science">Science</option>
+                    <option value="Business">Business</option>
+                    <option value="Healthcare awareness">Healthcare</option>
+                    <option value="Design">Design</option>
+                    <option value="Environment">Environment</option>
+                    <option value="Finance">Finance</option>
+                    <option value="Public policy">Public policy</option>
+                  </select>
+                </div>
+
+                <div className="sm:col-span-4 text-[11px] text-navy-600 flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
+                  <span>
+                    {activeStage === "stage_4_graduation" || activeStage === "stage_5_career_prep"
+                      ? "Adult graduates can opt into recruiter visibility anytime in Profile Settings."
+                      : "School-age learner protection enabled automatically: recruiters can never search or view your profile."}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {activeRole === "parent" && (
+              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Child&apos;s Registered Student Email (optional)
+                  </label>
+                  <input
+                    type="email"
+                    {...register("childEmail")}
+                    placeholder="e.g., student@phoenix.demo or your child's email"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Relationship</label>
+                  <input
+                    type="text"
+                    {...register("relation")}
+                    placeholder="Mother / Father / Guardian"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+              </div>
+            )}
+
+            {activeRole === "recruiter" && (
+              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Company Name</label>
+                  <input
+                    type="text"
+                    {...register("companyName")}
+                    placeholder="e.g., Acme Analytics"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Industry</label>
+                  <input
+                    type="text"
+                    {...register("industry")}
+                    placeholder="e.g., Fintech, CleanTech, SaaS"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+              </div>
+            )}
+
+            {serverError && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
+                {serverError}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-phoenix-gradient px-6 py-3.5 text-sm font-bold text-white shadow-card hover:opacity-95 transition disabled:opacity-60"
+            >
+              {isSubmitting ? "Creating Account..." : "Create Account & Enter Portal"}
+              <ArrowRight className="h-4 w-4" />
+            </button>
+          </form>
+        </motion.div>
+      </div>
+    </div>
+  );
+}

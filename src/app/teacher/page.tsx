@@ -7,10 +7,11 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { MetricCard, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, StaggerGrid, StaggerItem } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveTeacher } from "@/lib/studentHelpers";
 
 export default function TeacherOverviewPage() {
-  const { db } = usePhoenix();
-  const teacher = db.teachers[0];
+  const { db, session } = usePhoenix();
+  const teacher = getActiveTeacher(db, session);
 
   const pendingReviews = db.studentProjects.filter(
     (sp) => sp.status === "ai_evaluated" || sp.status === "submitted"

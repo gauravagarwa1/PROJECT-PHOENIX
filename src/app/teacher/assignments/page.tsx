@@ -9,6 +9,7 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { getActiveTeacher } from "@/lib/studentHelpers";
 
 const assignSchema = z.object({
   studentId: z.string().min(1, "Select a student"),
@@ -20,8 +21,8 @@ const assignSchema = z.object({
 type AssignValues = z.infer<typeof assignSchema>;
 
 export default function TeacherAssignmentsPage() {
-  const { db, assignProject } = usePhoenix();
-  const teacher = db.teachers[0];
+  const { db, session, assignProject } = usePhoenix();
+  const teacher = getActiveTeacher(db, session);
 
   const {
     register,

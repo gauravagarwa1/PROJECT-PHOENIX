@@ -177,15 +177,14 @@ export default function LandingPage() {
               href="/login"
               className="rounded-xl border border-phoenix-200 bg-white px-4 py-2 text-sm font-semibold text-phoenix-800 hover:bg-phoenix-50 transition"
             >
-              Demo Login
+              Sign In
             </Link>
-            <button
-              type="button"
-              onClick={handleInstantDemo}
+            <Link
+              href="/register"
               className="rounded-xl bg-phoenix-gradient px-4 py-2 text-sm font-semibold text-white shadow-sm hover:opacity-95 transition"
             >
-              Enter Demo
-            </button>
+              Create Account
+            </Link>
           </div>
         </div>
       </header>
@@ -248,8 +247,15 @@ export default function LandingPage() {
                 initial={reduce ? { opacity: 1 } : { opacity: 0, y: 16 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.5, delay: 0.24 }}
-                className="flex flex-wrap items-center gap-4 pt-2"
+                className="flex flex-wrap items-center gap-3.5 pt-2"
               >
+                <Link
+                  href="/register"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-phoenix-gradient px-7 py-3.5 text-sm font-bold text-white shadow-card-hover hover:opacity-95 transition"
+                >
+                  Create Account
+                  <ArrowRight className="h-4 w-4" />
+                </Link>
                 <Link
                   href="/explore"
                   className="inline-flex items-center gap-2 rounded-2xl border border-phoenix-300 bg-white px-6 py-3.5 text-sm font-bold text-phoenix-800 shadow-card hover:bg-phoenix-50 transition"
@@ -257,13 +263,13 @@ export default function LandingPage() {
                   Explore Phoenix
                   <Compass className="h-4 w-4" />
                 </Link>
-                <Link
-                  href="/login"
-                  className="inline-flex items-center gap-2 rounded-2xl bg-phoenix-gradient px-7 py-3.5 text-sm font-bold text-white shadow-card-hover hover:opacity-95 transition"
+                <button
+                  type="button"
+                  onClick={handleInstantDemo}
+                  className="inline-flex items-center gap-2 rounded-2xl border border-phoenix-200 bg-white/80 px-5 py-3.5 text-sm font-semibold text-navy-700 hover:bg-phoenix-50 transition"
                 >
-                  Enter Demo
-                  <ArrowRight className="h-4 w-4" />
-                </Link>
+                  Quick Demo
+                </button>
               </motion.div>
 
               <motion.div
