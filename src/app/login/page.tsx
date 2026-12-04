@@ -84,6 +84,10 @@ export default function LoginPage() {
   const demoAccounts = db.accounts.filter(
     (a) => a.isDemo || a.email.endsWith("@phoenix.demo")
   );
+  const demoAuthVisible =
+    process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "true" ||
+    (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH !== "false" &&
+      process.env.NODE_ENV !== "production");
   const realAccountsCount = db.accounts.length - demoAccounts.length;
 
   return (
@@ -181,6 +185,7 @@ export default function LoginPage() {
           </div>
 
           {/* Optional Quick Sandbox Role Cards */}
+          {demoAuthVisible && (
           <div className="lg:col-span-7 rounded-3xl border border-phoenix-200 bg-white p-6 sm:p-8 shadow-card space-y-5">
             <div>
               <h2 className="text-xl font-extrabold text-navy font-display">
@@ -238,6 +243,7 @@ export default function LoginPage() {
               })}
             </div>
           </div>
+          )}
         </motion.div>
       </div>
     </div>

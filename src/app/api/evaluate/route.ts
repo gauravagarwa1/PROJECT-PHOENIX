@@ -1,29 +1,96 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createSeedDatabase } from "@/data/seedDatabase";
-import { evaluateSubmissionDeterministic } from "@/services/aiEvaluationService";
+import { z } from "zod";
+import {
+  appendAuditLog,
+  canAccessStudentRecord,
+  requireAuthenticatedActor,
+  requireRole,
+} from "@/lib/authorization";
+import { writeServerDb } from "@/lib/serverDb";
+import { runAIEvaluationServer } from "@/services/aiEvaluationService";
 import { StudentProjectProgress } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
 
+const evaluateSchema = z.object({
+  projectId: z.string().min(1),
+  progress: z.object({
+    id: z.string().min(1),
+    studentId: z.string().min(1),
+    projectId: z.string().min(1),
+    status: z.string(),
+    bookmarked: z.boolean().default(false),
+    deadline: z.string().default("2026-12-31"),
+    updatedAt: z.string().default(() => new Date().toISOString()),
+    completedMilestones: z.array(z.string()).default([]),
+    submission: z
+      .object({
+        id: z.string(),
+        title: z.string().min(1),
+        summary: z.string().min(1),
+        approach: z.string().min(1),
+        deliverableUrl: z.string().default(""),
+        artifactNotes: z.string().default(""),
+        reflection: z.string().default(""),
+        submittedAt: z.string().default(() => new Date().toISOString()),
+        version: z.number().default(1),
+      })
+      .optional(),
+  }),
+});
+
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthenticatedActor(req);
+  if (!auth.ok) return auth.response;
+
+  const { actor, db } = auth.ctx;
+  const roleErr = requireRole(actor, ["student", "teacher", "admin"]);
+  if (roleErr) return roleErr;
+
   try {
-    const body = (await req.json()) as {
-      projectId: string;
-      progress: StudentProjectProgress;
-    };
-    const seed = createSeedDatabase();
-    const project = seed.projects.find((p) => p.id === body.projectId);
-    if (!project || !body.progress) {
+    const raw = await req.json();
+    const parsed = evaluateSchema.safeParse(raw);
+    if (!parsed.success) {
       return NextResponse.json(
-        { ok: false, error: "Missing projectId or progress payload" },
+        { ok: false, error: parsed.error.issues[0]?.message ?? "Malformed submission payload" },
         { status: 400 }
       );
     }
-    const report = evaluateSubmissionDeterministic(
+
+    const { projectId, progress } = parsed.data;
+    const student = db.students.find((s) => s.id === progress.studentId);
+    if (!student || !canAccessStudentRecord(actor, student, db)) {
+      return NextResponse.json(
+        { ok: false, error: "Forbidden: cannot evaluate submission for another student." },
+        { status: 403 }
+      );
+    }
+
+    const project = db.projects.find((p) => p.id === projectId);
+    if (!project) {
+      return NextResponse.json({ ok: false, error: "Project not found." }, { status: 404 });
+    }
+
+    const report = await runAIEvaluationServer(
       project,
-      body.progress,
-      seed.projects
+      progress as StudentProjectProgress,
+      db.projects
     );
+
+    const audited = appendAuditLog(db, {
+      actorUserId: actor.accountId,
+      actorRole: actor.role,
+      action: "AI_EVALUATION_GENERATED",
+      targetType: "submission",
+      targetId: report.submissionId,
+      metadata: {
+        engineMode: report.engineMode,
+        provider: report.provider ?? "deterministic-fallback",
+        version: report.evaluationVersion ?? 1,
+      },
+    });
+    await writeServerDb(audited);
+
     return NextResponse.json({ ok: true, report });
   } catch {
     return NextResponse.json(

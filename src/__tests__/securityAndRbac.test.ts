@@ -1,0 +1,219 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { createSeedDatabase } from "@/data/seedDatabase";
+import {
+  AuthConfigurationError,
+  getAuthSecret,
+  signSessionToken,
+  validatePasswordStrength,
+  verifySessionToken,
+} from "@/lib/auth";
+import {
+  appendAuditLog,
+  canAccessStudentRecord,
+  isSessionRevoked,
+  scopeDatabaseForActor,
+} from "@/lib/authorization";
+import {
+  checkLoginRateLimit,
+  clearFailedLogins,
+  recordFailedLogin,
+  resetAllRateLimitsForTests,
+} from "@/lib/rateLimit";
+import {
+  aiProviderOutputSchema,
+  runAIEvaluationServer,
+} from "@/services/aiEvaluationService";
+
+describe("Phase 3 — Secret Enforcement, Password Strength, Rate Limiting & Revocation", () => {
+  const origEnv = process.env.NODE_ENV;
+  const origSecret = process.env.PHOENIX_AUTH_SECRET;
+
+  afterEach(() => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = origEnv;
+    if (origSecret === undefined) {
+      delete process.env.PHOENIX_AUTH_SECRET;
+    } else {
+      process.env.PHOENIX_AUTH_SECRET = origSecret;
+    }
+    resetAllRateLimitsForTests();
+  });
+
+  it("throws AuthConfigurationError in production if PHOENIX_AUTH_SECRET is missing or short", () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    delete process.env.PHOENIX_AUTH_SECRET;
+    expect(() => getAuthSecret()).toThrow(AuthConfigurationError);
+
+    process.env.PHOENIX_AUTH_SECRET = "too-short";
+    expect(() => getAuthSecret()).toThrow(AuthConfigurationError);
+
+    process.env.PHOENIX_AUTH_SECRET = "a-very-strong-32-plus-char-production-secret-key";
+    expect(getAuthSecret()).toBe("a-very-strong-32-plus-char-production-secret-key");
+  });
+
+  it("enforces strong password policy", () => {
+    expect(validatePasswordStrength("weak").valid).toBe(false);
+    expect(validatePasswordStrength("alllowercase1").valid).toBe(false);
+    expect(validatePasswordStrength("NoDigitsHere").valid).toBe(false);
+    expect(validatePasswordStrength("Phoenix2026").valid).toBe(true);
+  });
+
+  it("rate-limits brute force logins after 5 failed attempts and resets on success", () => {
+    const key = "127.0.0.1:user@phoenix.edu";
+    for (let i = 0; i < 5; i++) {
+      expect(checkLoginRateLimit(key).allowed).toBe(true);
+      recordFailedLogin(key);
+    }
+    const blocked = checkLoginRateLimit(key);
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.retryAfterSeconds).toBeGreaterThan(0);
+
+    clearFailedLogins(key);
+    expect(checkLoginRateLimit(key).allowed).toBe(true);
+  });
+
+  it("detects revoked session jti after logout", () => {
+    const token = signSessionToken({
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+    });
+    const decoded = verifySessionToken(token)!;
+    expect(decoded.jti).toBeTruthy();
+
+    let db = createSeedDatabase();
+    expect(isSessionRevoked(db, decoded.jti)).toBe(false);
+
+    db = {
+      ...db,
+      revokedSessions: [
+        {
+          jti: decoded.jti,
+          userId: decoded.accountId,
+          revokedAt: new Date().toISOString(),
+          expiresAt: new Date(decoded.exp * 1000).toISOString(),
+        },
+      ],
+    };
+    expect(isSessionRevoked(db, decoded.jti)).toBe(true);
+  });
+});
+
+describe("Phase 5 & 6 — RBAC Scoping, Child Safety & Audit Logging", () => {
+  it("prevents students from viewing other students or private counsellor notes", () => {
+    const db = createSeedDatabase();
+    const scoped = scopeDatabaseForActor(db, {
+      jti: "j1",
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+      iat: 1,
+      exp: 9999999999,
+    });
+
+    expect(scoped.students).toHaveLength(1);
+    expect(scoped.students[0].id).toBe("stu-aarav");
+    expect(scoped.students[0].privateCounsellorNotes).toBeUndefined();
+    expect(scoped.auditLogs).toHaveLength(0);
+  });
+
+  it("restricts parents strictly to their linked child without counsellor notes", () => {
+    const db = createSeedDatabase();
+    const aarav = db.students.find((s) => s.id === "stu-aarav")!;
+    const kabir = db.students.find((s) => s.id === "stu-kabir-8")!;
+    const parentActor = {
+      jti: "j2",
+      accountId: "acc-parent",
+      role: "parent" as const,
+      email: "parent@phoenix.demo",
+      name: "Rajesh Sharma",
+      linkedProfileId: "par-rajesh",
+      iat: 1,
+      exp: 9999999999,
+    };
+
+    expect(canAccessStudentRecord(parentActor, aarav, db)).toBe(true);
+    expect(canAccessStudentRecord(parentActor, kabir, db)).toBe(false);
+
+    const scoped = scopeDatabaseForActor(db, parentActor);
+    expect(scoped.students).toHaveLength(1);
+    expect(scoped.students[0].id).toBe("stu-aarav");
+    expect(scoped.students[0].privateCounsellorNotes).toBeUndefined();
+  });
+
+  it("restricts recruiters strictly to consented adult graduates and hides minors & opted-out adults", () => {
+    const db = createSeedDatabase();
+    const recruiterActor = {
+      jti: "j3",
+      accountId: "acc-recruiter",
+      role: "recruiter" as const,
+      email: "recruiter@phoenix.demo",
+      name: "Neha Kapoor",
+      linkedProfileId: "rec-neha",
+      iat: 1,
+      exp: 9999999999,
+    };
+
+    const scoped = scopeDatabaseForActor(db, recruiterActor);
+    expect(scoped.students.every((s) => s.isAdultEligibleForRecruitment && s.consentToRecruiterDiscovery)).toBe(
+      true
+    );
+    expect(scoped.students.some((s) => s.id === "stu-aarav")).toBe(false);
+    expect(scoped.students.some((s) => s.id === "grad-mehak-private")).toBe(false);
+  });
+
+  it("records immutable audit logs visible only to administrators", () => {
+    let db = createSeedDatabase();
+    db = appendAuditLog(db, {
+      actorUserId: "acc-admin",
+      actorRole: "admin",
+      action: "TEST_AUDIT_EVENT",
+      targetType: "system",
+      targetId: "check",
+    });
+
+    const adminScoped = scopeDatabaseForActor(db, {
+      jti: "j4",
+      accountId: "acc-admin",
+      role: "admin",
+      email: "admin@phoenix.demo",
+      name: "Admin",
+      linkedProfileId: "adm-vikram",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(adminScoped.auditLogs?.length).toBe(1);
+  });
+});
+
+describe("Phase 7 — Provider-Independent AI Evaluation & Graceful Fallback", () => {
+  beforeEach(() => {
+    delete process.env.OPENAI_API_KEY;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.AI_API_KEY;
+  });
+
+  it("validates AI JSON schema strictly and rejects malformed AI payloads", () => {
+    const invalid = aiProviderOutputSchema.safeParse({
+      criterionScores: { creativity: 150 }, // invalid > 100 & missing keys
+      strengths: [],
+    });
+    expect(invalid.success).toBe(false);
+  });
+
+  it("falls back cleanly to deterministic_fallback with versioning and provisional status when no AI key is set", async () => {
+    const db = createSeedDatabase();
+    const project = db.projects.find((p) => p.id === "proj-smart-water")!;
+    const progress = db.studentProjects.find((sp) => sp.id === "sp-aarav-water")!;
+
+    const report = await runAIEvaluationServer(project, progress, db.projects);
+    expect(report.engineMode).toBe("deterministic_fallback");
+    expect(report.isProvisional).toBe(true);
+    expect(report.evaluationVersion).toBeGreaterThanOrEqual(1);
+    expect(report.history?.length).toBeGreaterThanOrEqual(1);
+    expect(report.rationale).toBeTruthy();
+  });
+});

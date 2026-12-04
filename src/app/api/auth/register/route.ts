@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
-import { hashPassword, SESSION_COOKIE_NAME, signSessionToken } from "@/lib/auth";
-import { readServerDb, sanitizeDatabaseForClient, writeServerDb } from "@/lib/serverDb";
+import {
+  AuthConfigurationError,
+  hashPassword,
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  validatePasswordStrength,
+} from "@/lib/auth";
+import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
+import { readServerDb, writeServerDb } from "@/lib/serverDb";
 import {
   AcademicStageId,
   DemoAccount,
@@ -15,11 +22,11 @@ export const dynamic = "force-dynamic";
 const registerSchema = z.object({
   name: z.string().min(2, "Full name is required"),
   email: z.string().email("Enter a valid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z.string().min(8, "Password must be at least 8 characters"),
   role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
   institution: z.string().min(2).optional(),
   location: z.string().optional(),
-  // Student fields
+  adminInviteCode: z.string().optional(),
   classOrYear: z.string().optional(),
   stageId: z
     .enum([
@@ -33,21 +40,21 @@ const registerSchema = z.object({
     .optional(),
   age: z.coerce.number().min(10).max(80).optional(),
   primaryInterest: z.string().optional(),
-  // Parent fields
   childEmail: z.string().optional(),
   relation: z.string().optional(),
-  // Recruiter fields
   companyName: z.string().optional(),
   industry: z.string().optional(),
 });
 
 function getInitials(name: string): string {
-  return name
-    .trim()
-    .split(/\s+/)
-    .slice(0, 2)
-    .map((p) => p[0]?.toUpperCase() ?? "")
-    .join("") || "PX";
+  return (
+    name
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? "")
+      .join("") || "PX"
+  );
 }
 
 function defaultClassForStage(stage: AcademicStageId): string {
@@ -69,7 +76,15 @@ function defaultClassForStage(stage: AcademicStageId): string {
 
 export async function POST(req: NextRequest) {
   try {
-    const raw = await req.json();
+    let raw: unknown;
+    try {
+      raw = await req.json();
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Malformed JSON request body." },
+        { status: 400 }
+      );
+    }
     const parsed = registerSchema.safeParse(raw);
     if (!parsed.success) {
       return NextResponse.json(
@@ -79,6 +94,11 @@ export async function POST(req: NextRequest) {
     }
 
     const input = parsed.data;
+    const strength = validatePasswordStrength(input.password);
+    if (!strength.valid) {
+      return NextResponse.json({ ok: false, error: strength.message }, { status: 400 });
+    }
+
     const emailNorm = input.email.trim().toLowerCase();
     const db = await readServerDb();
 
@@ -86,6 +106,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "An account with this email already exists. Please sign in instead." },
         { status: 409 }
+      );
+    }
+
+    // Protect administrator registration if invite code is configured in production
+    if (
+      input.role === "admin" &&
+      process.env.PHOENIX_ADMIN_INVITE_CODE &&
+      input.adminInviteCode !== process.env.PHOENIX_ADMIN_INVITE_CODE
+    ) {
+      return NextResponse.json(
+        { ok: false, error: "Valid administrator invite code is required." },
+        { status: 403 }
       );
     }
 
@@ -101,7 +133,15 @@ export async function POST(req: NextRequest) {
 
     if (input.role === "student") {
       const stage: AcademicStageId = input.stageId ?? "stage_2_9_10";
-      const age = input.age ?? (stage.startsWith("stage_1") ? 12 : stage.startsWith("stage_2") ? 15 : stage.startsWith("stage_3") ? 17 : 21);
+      const age =
+        input.age ??
+        (stage.startsWith("stage_1")
+          ? 12
+          : stage.startsWith("stage_2")
+            ? 15
+            : stage.startsWith("stage_3")
+              ? 17
+              : 21);
       const isAdultStage =
         stage === "stage_4_graduation" ||
         stage === "stage_5_career_prep" ||
@@ -132,8 +172,20 @@ export async function POST(req: NextRequest) {
           { domain: "Design", score: 64, projectsCompleted: 0, trend: "steady" },
         ],
         skills: [
-          { name: "Critical Thinking", category: "Analytical", level: 65, verifiedCount: 0, lastUpdated: now.slice(0, 10) },
-          { name: "Technical Documentation", category: "Communication", level: 60, verifiedCount: 0, lastUpdated: now.slice(0, 10) },
+          {
+            name: "Critical Thinking",
+            category: "Analytical",
+            level: 65,
+            verifiedCount: 0,
+            lastUpdated: now.slice(0, 10),
+          },
+          {
+            name: "Technical Documentation",
+            category: "Communication",
+            level: 60,
+            verifiedCount: 0,
+            lastUpdated: now.slice(0, 10),
+          },
         ],
         completedProjectsCount: 0,
         overallProgress: 12,
@@ -168,25 +220,45 @@ export async function POST(req: NextRequest) {
         ...db.teachers,
       ];
     } else if (input.role === "parent") {
+      // Security fix: NEVER silently fall back to an unrelated child (such as db.students[0])!
+      const childEmail = input.childEmail?.trim().toLowerCase();
+      if (!childEmail) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Please enter your child's registered student email to link your parent account securely.",
+          },
+          { status: 400 }
+        );
+      }
+      const matchedChild = db.students.find(
+        (s) => s.email.toLowerCase() === childEmail
+      );
+      if (!matchedChild) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: `No registered student found for '${childEmail}'. Register the student account first or verify the email.`,
+          },
+          { status: 404 }
+        );
+      }
+
       linkedProfileId = `par-${idSuffix}`;
-      const matchedChild = input.childEmail
-        ? db.students.find((s) => s.email.toLowerCase() === input.childEmail!.trim().toLowerCase())
-        : undefined;
-      const childStudent = matchedChild ?? db.students[0];
-      title = `Parent of ${childStudent.name}`;
+      title = `Parent of ${matchedChild.name}`;
       nextDb.parents = [
         {
           id: linkedProfileId,
           name: input.name.trim(),
           email: emailNorm,
           relation: input.relation?.trim() || "Parent",
-          childStudentId: childStudent.id,
+          childStudentId: matchedChild.id,
         },
         ...db.parents,
       ];
     } else if (input.role === "counsellor") {
       linkedProfileId = `cou-${idSuffix}`;
-      title = `Career & Academic Counsellor`;
+      title = "Career & Academic Counsellor";
       nextDb.counsellors = [
         {
           id: linkedProfileId,
@@ -211,7 +283,7 @@ export async function POST(req: NextRequest) {
             name: compName,
             industry: input.industry?.trim() || "Technology & Services",
             location,
-            tagline: `Hiring verified graduates on Project Phoenix.`,
+            tagline: "Hiring verified graduates on Project Phoenix.",
             description: `${compName} discovers consenting graduation candidates through verified project evidence.`,
             verifiedPartner: true,
           },
@@ -241,7 +313,7 @@ export async function POST(req: NextRequest) {
         recipientRole: newAccount.role,
         recipientProfileId: linkedProfileId,
         title: `Welcome to Project Phoenix, ${newAccount.name}!`,
-        message: `Your real-time ${newAccount.role} account is active and synced across sessions.`,
+        message: `Your ${newAccount.role} account is active and verified.`,
         category: "career",
         createdAt: now,
         read: false,
@@ -250,9 +322,18 @@ export async function POST(req: NextRequest) {
       ...db.notifications,
     ];
 
-    const saved = await writeServerDb(nextDb);
+    const auditedDb = appendAuditLog(nextDb, {
+      actorUserId: accountId,
+      actorRole: newAccount.role,
+      action: "ACCOUNT_REGISTERED",
+      targetType: "account",
+      targetId: accountId,
+      metadata: { linkedProfileId, role: newAccount.role },
+    });
 
-    const sessionPayload = {
+    const saved = await writeServerDb(auditedDb);
+
+    const sessionBase = {
       accountId: newAccount.id,
       role: newAccount.role,
       email: newAccount.email,
@@ -261,11 +342,18 @@ export async function POST(req: NextRequest) {
       isDemo: false,
     };
 
-    const token = signSessionToken(sessionPayload);
+    const token = signSessionToken(sessionBase);
+    const actorPayload = {
+      ...sessionBase,
+      jti: "reg",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 604800,
+    };
+
     const res = NextResponse.json({
       ok: true,
-      session: { ...sessionPayload, loggedInAt: now },
-      db: sanitizeDatabaseForClient(saved),
+      session: { ...sessionBase, loggedInAt: now },
+      db: scopeDatabaseForActor(saved, actorPayload),
     });
     const isHttps =
       req.nextUrl.protocol === "https:" ||
@@ -278,7 +366,10 @@ export async function POST(req: NextRequest) {
       maxAge: 60 * 60 * 24 * 7,
     });
     return res;
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthConfigurationError) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
+    }
     return NextResponse.json(
       { ok: false, error: "Registration failed. Please check your details." },
       { status: 500 }

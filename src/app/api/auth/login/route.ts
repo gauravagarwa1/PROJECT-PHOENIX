@@ -1,29 +1,87 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE_NAME, signSessionToken, verifyPassword } from "@/lib/auth";
-import { readServerDb, sanitizeDatabaseForClient } from "@/lib/serverDb";
+import { z } from "zod";
+import {
+  AuthConfigurationError,
+  isDemoAuthEnabled,
+  SESSION_COOKIE_NAME,
+  signSessionToken,
+  verifyPassword,
+} from "@/lib/auth";
+import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
+import {
+  checkLoginRateLimit,
+  clearFailedLogins,
+  recordFailedLogin,
+} from "@/lib/rateLimit";
+import { readServerDb, writeServerDb } from "@/lib/serverDb";
 import { UserRole } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
 
+const loginSchema = z.union([
+  z.object({
+    quickDemoRole: z.enum([
+      "student",
+      "teacher",
+      "parent",
+      "counsellor",
+      "admin",
+      "recruiter",
+    ]),
+  }),
+  z.object({
+    email: z.string().email("Enter a valid email address"),
+    password: z.string().min(1, "Password is required"),
+  }),
+]);
+
 export async function POST(req: NextRequest) {
   try {
-    const body = (await req.json()) as {
-      email?: string;
-      password?: string;
-      quickDemoRole?: UserRole;
-    };
+    let raw: unknown;
+    try {
+      raw = await req.json();
+    } catch {
+      return NextResponse.json(
+        { ok: false, error: "Malformed JSON request body." },
+        { status: 400 }
+      );
+    }
+    const parsed = loginSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        { ok: false, error: parsed.error.issues[0]?.message ?? "Invalid login request." },
+        { status: 400 }
+      );
+    }
 
     const db = await readServerDb();
+    const ip =
+      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
+      req.headers.get("x-real-ip") ||
+      "local";
 
-    if (body.quickDemoRole) {
+    if ("quickDemoRole" in parsed.data) {
+      const targetRole = parsed.data.quickDemoRole;
+      if (!isDemoAuthEnabled()) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Quick demo login is disabled in this production environment.",
+          },
+          { status: 403 }
+        );
+      }
+
       const demoAcc = db.accounts.find(
-        (a) => a.role === body.quickDemoRole && (a.isDemo || a.email.endsWith("@phoenix.demo"))
+        (a) =>
+          a.role === targetRole &&
+          (a.isDemo || a.email.endsWith("@phoenix.demo"))
       );
       if (!demoAcc) {
         return NextResponse.json({ ok: false, error: "Demo account not found" }, { status: 404 });
       }
       const now = new Date().toISOString();
-      const sessionPayload = {
+      const sessionBase = {
         accountId: demoAcc.id,
         role: demoAcc.role,
         email: demoAcc.email,
@@ -31,11 +89,27 @@ export async function POST(req: NextRequest) {
         linkedProfileId: demoAcc.linkedProfileId,
         isDemo: true,
       };
-      const token = signSessionToken(sessionPayload);
+      const token = signSessionToken(sessionBase);
+      const actorPayload = {
+        ...sessionBase,
+        jti: "demo",
+        iat: Math.floor(Date.now() / 1000),
+        exp: Math.floor(Date.now() / 1000) + 604800,
+      };
+
+      const audited = appendAuditLog(db, {
+        actorUserId: demoAcc.id,
+        actorRole: demoAcc.role,
+        action: "AUTH_DEMO_LOGIN",
+        targetType: "account",
+        targetId: demoAcc.id,
+      });
+      const saved = await writeServerDb(audited);
+
       const res = NextResponse.json({
         ok: true,
-        session: { ...sessionPayload, loggedInAt: now },
-        db: sanitizeDatabaseForClient(db),
+        session: { ...sessionBase, loggedInAt: now },
+        db: scopeDatabaseForActor(saved, actorPayload),
       });
       const isHttps =
         req.nextUrl.protocol === "https:" ||
@@ -50,30 +124,56 @@ export async function POST(req: NextRequest) {
       return res;
     }
 
-    const email = body.email?.trim().toLowerCase() ?? "";
-    const password = body.password ?? "";
+    const email = parsed.data.email.trim().toLowerCase();
+    const password = parsed.data.password;
+    const rateKey = `${ip}:${email}`;
+    const limit = checkLoginRateLimit(rateKey);
+
+    if (!limit.allowed) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: `Too many failed login attempts. Try again in ${Math.ceil(limit.retryAfterSeconds / 60)} minute(s).`,
+        },
+        {
+          status: 429,
+          headers: { "Retry-After": String(limit.retryAfterSeconds) },
+        }
+      );
+    }
+
     const account = db.accounts.find((a) => a.email.toLowerCase() === email);
+    const demoMode = isDemoAuthEnabled();
 
-    if (!account) {
+    // Demo accounts only sign in with demo passwords when demo auth is enabled
+    const valid =
+      account &&
+      (account.passwordHash
+        ? verifyPassword(password, account.passwordHash)
+        : Boolean(
+            demoMode && account.isDemo && account.password && account.password === password
+          ));
+
+    if (!account || !valid) {
+      recordFailedLogin(rateKey);
+      const audited = appendAuditLog(db, {
+        actorUserId: account?.id ?? "unknown",
+        actorRole: (account?.role ?? "anonymous") as UserRole | "anonymous",
+        action: "AUTH_LOGIN_FAILED",
+        targetType: "account",
+        targetId: email,
+      });
+      await writeServerDb(audited);
+
       return NextResponse.json(
-        { ok: false, error: "No account found for that email address." },
+        { ok: false, error: "Invalid email or password." },
         { status: 401 }
       );
     }
 
-    const valid = account.passwordHash
-      ? verifyPassword(password, account.passwordHash)
-      : Boolean(account.password && account.password === password);
-
-    if (!valid) {
-      return NextResponse.json(
-        { ok: false, error: "Incorrect password. Please try again." },
-        { status: 401 }
-      );
-    }
-
+    clearFailedLogins(rateKey);
     const now = new Date().toISOString();
-    const sessionPayload = {
+    const sessionBase = {
       accountId: account.id,
       role: account.role,
       email: account.email,
@@ -82,11 +182,27 @@ export async function POST(req: NextRequest) {
       isDemo: Boolean(account.isDemo),
     };
 
-    const token = signSessionToken(sessionPayload);
+    const token = signSessionToken(sessionBase);
+    const actorPayload = {
+      ...sessionBase,
+      jti: "login",
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 604800,
+    };
+
+    const audited = appendAuditLog(db, {
+      actorUserId: account.id,
+      actorRole: account.role,
+      action: "AUTH_LOGIN_SUCCESS",
+      targetType: "account",
+      targetId: account.id,
+    });
+    const saved = await writeServerDb(audited);
+
     const res = NextResponse.json({
       ok: true,
-      session: { ...sessionPayload, loggedInAt: now },
-      db: sanitizeDatabaseForClient(db),
+      session: { ...sessionBase, loggedInAt: now },
+      db: scopeDatabaseForActor(saved, actorPayload),
     });
     const isHttps =
       req.nextUrl.protocol === "https:" ||
@@ -99,7 +215,10 @@ export async function POST(req: NextRequest) {
       maxAge: 60 * 60 * 24 * 7,
     });
     return res;
-  } catch {
+  } catch (err) {
+    if (err instanceof AuthConfigurationError) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
+    }
     return NextResponse.json(
       { ok: false, error: "Unable to sign in right now." },
       { status: 500 }

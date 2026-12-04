@@ -1,10 +1,17 @@
-import { readServerDb, subscribeToDbUpdates } from "@/lib/serverDb";
+import { NextRequest, NextResponse } from "next/server";
+import { requireAuthenticatedActor } from "@/lib/authorization";
+import { subscribeToDbUpdates } from "@/lib/serverDb";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  const auth = await requireAuthenticatedActor(req);
+  if (!auth.ok) {
+    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+  }
+
   const encoder = new TextEncoder();
-  const initialDb = await readServerDb();
+  const initialDb = auth.ctx.db;
 
   let cleanup: (() => void) | null = null;
   let keepalive: ReturnType<typeof setInterval> | null = null;

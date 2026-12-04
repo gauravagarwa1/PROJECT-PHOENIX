@@ -33,6 +33,7 @@ export interface RegisterPayload {
   role: UserRole;
   institution?: string;
   location?: string;
+  adminInviteCode?: string;
   classOrYear?: string;
   stageId?: AcademicStageId;
   age?: number;
@@ -48,6 +49,8 @@ interface PhoenixContextValue {
   session: DemoSession | null;
   isHydrated: boolean;
   syncStatus: "live" | "syncing" | "local";
+  persistenceBackend: string;
+  aiEngineMode: string;
   loginWithCredentials: (
     email: string,
     password: string
@@ -62,7 +65,6 @@ interface PhoenixContextValue {
   resetDemoData: () => void;
   importJsonData: (jsonText: string) => { ok: boolean; error?: string };
   exportJsonData: () => string;
-  // Workflow actions
   toggleBookmark: (studentId: string, projectId: string) => void;
   startProject: (studentId: string, projectId: string) => void;
   toggleMilestone: (studentId: string, projectId: string, milestoneId: string) => void;
@@ -136,12 +138,26 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<DemoSession | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"live" | "syncing" | "local">("syncing");
+  const [persistenceBackend, setPersistenceBackend] = useState<string>("checking");
+  const [aiEngineMode, setAiEngineMode] = useState<string>("deterministic_fallback");
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const lastRevisionRef = useRef<number>(db.revision ?? 0);
+
+  const addToast = useCallback((toast: Omit<ToastMessage, "id">) => {
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev, { ...toast, id }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4200);
+  }, []);
 
   const refreshFromServer = useCallback(async () => {
     try {
       const res = await fetch("/api/phoenix", { cache: "no-store" });
+      if (res.status === 401) {
+        setSyncStatus("local");
+        return;
+      }
       if (!res.ok) return;
       const data = (await res.json()) as {
         ok?: boolean;
@@ -151,9 +167,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       if (data.ok && data.db) {
         lastRevisionRef.current = data.revision ?? data.db.revision ?? 1;
         setDb(data.db);
-        if (typeof window !== "undefined") {
-          window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(data.db));
-        }
+        PhoenixRepository.saveDatabase(data.db);
         setSyncStatus("live");
       }
     } catch {
@@ -161,19 +175,66 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const sendScopedOperation = useCallback(
+    async (body: Record<string, unknown>, onSuccessToast?: Omit<ToastMessage, "id">) => {
+      try {
+        const res = await fetch("/api/phoenix", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        const data = (await res.json()) as {
+          ok?: boolean;
+          error?: string;
+          revision?: number;
+          db?: PhoenixDatabase;
+        };
+        if (!res.ok || !data.ok || !data.db) {
+          addToast({
+            title: "Action could not be completed",
+            description: data.error ?? `Server returned ${res.status}`,
+            variant: "error",
+          });
+          return false;
+        }
+        lastRevisionRef.current = data.revision ?? data.db.revision ?? lastRevisionRef.current;
+        setDb(data.db);
+        PhoenixRepository.saveDatabase(data.db);
+        setSyncStatus("live");
+        if (onSuccessToast) addToast(onSuccessToast);
+        return true;
+      } catch {
+        addToast({
+          title: "Network error",
+          description: "Unable to reach server persistence endpoint.",
+          variant: "error",
+        });
+        return false;
+      }
+    },
+    [addToast]
+  );
+
   useEffect(() => {
     let active = true;
-    const localSession = PhoenixRepository.loadSession();
-    setSession(localSession);
 
     const bootstrap = async () => {
       try {
-        const [meRes, dbRes] = await Promise.all([
+        const [meRes, healthRes] = await Promise.all([
           fetch("/api/auth/me", { cache: "no-store" }),
-          fetch("/api/phoenix", { cache: "no-store" }),
+          fetch("/api/health", { cache: "no-store" }),
         ]);
 
         if (!active) return;
+
+        if (healthRes.ok) {
+          const h = (await healthRes.json()) as {
+            persistenceBackend?: string;
+            aiEngineMode?: string;
+          };
+          if (h.persistenceBackend) setPersistenceBackend(h.persistenceBackend);
+          if (h.aiEngineMode) setAiEngineMode(h.aiEngineMode);
+        }
 
         if (meRes.ok) {
           const meData = (await meRes.json()) as {
@@ -183,20 +244,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
           if (meData.authenticated && meData.session) {
             PhoenixRepository.saveSessionDirect(meData.session);
             setSession(meData.session);
-          }
-        }
-
-        if (dbRes.ok) {
-          const dbData = (await dbRes.json()) as {
-            ok?: boolean;
-            revision?: number;
-            db?: PhoenixDatabase;
-          };
-          if (dbData.ok && dbData.db) {
-            lastRevisionRef.current = dbData.revision ?? dbData.db.revision ?? 1;
-            setDb(dbData.db);
-            window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(dbData.db));
-            setSyncStatus("live");
+            await refreshFromServer();
+          } else {
+            PhoenixRepository.clearSession();
+            setSession(null);
+            setSyncStatus("local");
           }
         }
       } catch {
@@ -207,9 +259,17 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     };
 
     void bootstrap();
+    return () => {
+      active = false;
+    };
+  }, [refreshFromServer]);
 
-    // Real-time Server-Sent Events subscription + periodic resilience sync
+  // Open SSE real-time stream ONLY when authenticated
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
     let es: EventSource | null = null;
+
     if (typeof window !== "undefined" && typeof EventSource !== "undefined") {
       es = new EventSource("/api/events");
       es.addEventListener("connected", () => {
@@ -233,22 +293,14 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
 
     const pollInterval = setInterval(() => {
       if (active) void refreshFromServer();
-    }, 8000);
+    }, 10000);
 
     return () => {
       active = false;
       clearInterval(pollInterval);
       if (es) es.close();
     };
-  }, [refreshFromServer]);
-
-  const addToast = useCallback((toast: Omit<ToastMessage, "id">) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { ...toast, id }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4200);
-  }, []);
+  }, [session, refreshFromServer]);
 
   const loginWithCredentials = useCallback(
     async (email: string, password: string) => {
@@ -275,6 +327,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         if (data.db) {
           lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
           setDb(data.db);
+          PhoenixRepository.saveDatabase(data.db);
         }
         addToast({
           title: `Signed in as ${data.session.name}`,
@@ -314,13 +367,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         if (data.db) {
           lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
           setDb(data.db);
-          if (typeof window !== "undefined") {
-            window.localStorage.setItem("phoenix_ecosystem_db_v1", JSON.stringify(data.db));
-          }
+          PhoenixRepository.saveDatabase(data.db);
         }
         addToast({
           title: `Account Created! Welcome, ${data.session.name}`,
-          description: `Your real-time ${data.session.role} portal is ready.`,
+          description: `Your ${data.session.role} portal is ready.`,
           variant: "success",
         });
         return { ok: true, role: data.session.role };
@@ -341,35 +392,38 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         });
         const data = (await res.json()) as {
           ok?: boolean;
+          error?: string;
           session?: DemoSession;
           db?: PhoenixDatabase;
         };
-        if (res.ok && data.ok && data.session) {
-          if (typeof window !== "undefined") {
-            window.localStorage.removeItem("phoenix_active_student_id");
-          }
-          PhoenixRepository.saveSessionDirect(data.session);
-          setSession(data.session);
-          if (data.db) {
-            setDb(data.db);
-          }
+        if (!res.ok || !data.ok || !data.session) {
           addToast({
-            title: `Entered ${role.charAt(0).toUpperCase() + role.slice(1)} Portal`,
-            description: `Signed in as ${data.session.name}`,
-            variant: "success",
+            title: "Demo login unavailable",
+            description: data.error ?? "Sign in with a registered account.",
+            variant: "error",
           });
-          return data.session;
+          return null;
         }
+        if (typeof window !== "undefined") {
+          window.localStorage.removeItem("phoenix_active_student_id");
+        }
+        PhoenixRepository.saveSessionDirect(data.session);
+        setSession(data.session);
+        if (data.db) {
+          setDb(data.db);
+          PhoenixRepository.saveDatabase(data.db);
+        }
+        addToast({
+          title: `Entered ${role.charAt(0).toUpperCase() + role.slice(1)} Portal`,
+          description: `Signed in as ${data.session.name}`,
+          variant: "success",
+        });
+        return data.session;
       } catch {
-        // Fallback to local demo account
+        return null;
       }
-      const account = db.accounts.find((a) => a.role === role);
-      if (!account) return null;
-      const saved = PhoenixRepository.saveSession(account);
-      setSession(saved);
-      return saved;
     },
-    [db.accounts, addToast]
+    [addToast]
   );
 
   const logout = useCallback(async () => {
@@ -383,18 +437,19 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       window.localStorage.removeItem("phoenix_active_student_id");
     }
     setSession(null);
-    addToast({ title: "Signed out cleanly", variant: "info" });
+    addToast({ title: "Signed out & session revoked", variant: "info" });
   }, [addToast]);
 
   const resetDemoData = useCallback(() => {
-    const fresh = PhoenixRepository.resetDemoData();
-    setDb(fresh);
-    addToast({
-      title: "Platform data reset",
-      description: "Restored default Phoenix records across client & server.",
-      variant: "info",
-    });
-  }, [addToast]);
+    void sendScopedOperation(
+      { action: "reset" },
+      {
+        title: "Platform data reset",
+        description: "Restored default Phoenix records.",
+        variant: "info",
+      }
+    );
+  }, [sendScopedOperation]);
 
   const importJsonData = useCallback(
     (jsonText: string) => {
@@ -402,9 +457,9 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       if (res.ok) {
         setDb(res.db);
         addToast({
-          title: "JSON data imported",
-          description: "Workspace state restored and synced.",
-          variant: "success",
+          title: "JSON preview imported locally",
+          description: "Local cache updated (server records remain protected).",
+          variant: "info",
         });
         return { ok: true };
       }
@@ -418,21 +473,34 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     return PhoenixRepository.exportDatabaseJson(db);
   }, [db]);
 
-  const toggleBookmark = useCallback((studentId: string, projectId: string) => {
-    setDb((prev) => PhoenixRepository.toggleBookmark(prev, studentId, projectId));
-  }, []);
+  const toggleBookmark = useCallback(
+    (studentId: string, projectId: string) => {
+      void sendScopedOperation({ action: "toggle_bookmark", studentId, projectId });
+    },
+    [sendScopedOperation]
+  );
 
   const startProject = useCallback(
     (studentId: string, projectId: string) => {
-      setDb((prev) => PhoenixRepository.startProject(prev, studentId, projectId));
-      addToast({ title: "Project added to your active workspace", variant: "success" });
+      void sendScopedOperation(
+        { action: "start_project", studentId, projectId },
+        { title: "Project added to your active workspace", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
-  const toggleMilestone = useCallback((studentId: string, projectId: string, milestoneId: string) => {
-    setDb((prev) => PhoenixRepository.toggleMilestone(prev, studentId, projectId, milestoneId));
-  }, []);
+  const toggleMilestone = useCallback(
+    (studentId: string, projectId: string, milestoneId: string) => {
+      void sendScopedOperation({
+        action: "toggle_milestone",
+        studentId,
+        projectId,
+        milestoneId,
+      });
+    },
+    [sendScopedOperation]
+  );
 
   const saveOrSubmitProject = useCallback(
     (params: {
@@ -448,20 +516,22 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         reflection: string;
       };
     }) => {
-      setDb((prev) => PhoenixRepository.saveProjectDraftOrSubmit(prev, params).db);
-      addToast({
-        title:
-          params.mode === "draft"
-            ? "Draft saved & synced"
-            : "Submission evaluated by AI Engine",
-        description:
-          params.mode === "submit"
-            ? "Provisional AI feedback is ready and sent to your teacher in real time."
-            : "You can return anytime to finish and submit.",
-        variant: "success",
-      });
+      void sendScopedOperation(
+        { action: "save_or_submit", ...params },
+        {
+          title:
+            params.mode === "draft"
+              ? "Draft saved to server"
+              : "Submission evaluated & sent to teacher",
+          description:
+            params.mode === "submit"
+              ? "Provisional AI feedback is ready and awaits human teacher approval."
+              : "You can return anytime to finish and submit.",
+          variant: "success",
+        }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const reviewSubmission = useCallback(
@@ -474,20 +544,29 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       adjustedScores?: CriterionScores;
       feedback: string;
     }) => {
-      setDb((prev) => PhoenixRepository.reviewSubmissionAsTeacher(prev, params));
-      addToast({
-        title:
-          params.decision === "approved"
-            ? "Submission Approved & Skills Updated"
-            : "Submission Returned for Improvement",
-        description:
-          params.decision === "approved"
-            ? "Student portfolio, skill levels, certificate, and parent report synced."
-            : "Student has been notified with your revision feedback.",
-        variant: params.decision === "approved" ? "success" : "info",
-      });
+      void sendScopedOperation(
+        {
+          action: "teacher_review",
+          studentProjectId: params.studentProjectId,
+          decision: params.decision,
+          finalScore: params.finalScore,
+          adjustedScores: params.adjustedScores,
+          feedback: params.feedback,
+        },
+        {
+          title:
+            params.decision === "approved"
+              ? "Submission Approved & Verified Skills Updated"
+              : "Submission Returned for Improvement",
+          description:
+            params.decision === "approved"
+              ? "Student portfolio, skill levels, certificate, and parent report synced."
+              : "Student notified with your revision feedback.",
+          variant: params.decision === "approved" ? "success" : "info",
+        }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const assignProject = useCallback(
@@ -498,47 +577,64 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       deadline: string;
       note: string;
     }) => {
-      setDb((prev) => PhoenixRepository.assignProjectToStudent(prev, params));
-      addToast({
-        title: "Project assigned successfully",
-        description: "Student notified with deadline and instructions.",
-        variant: "success",
-      });
+      void sendScopedOperation(
+        {
+          action: "teacher_assign",
+          studentId: params.studentId,
+          projectId: params.projectId,
+          deadline: params.deadline,
+          note: params.note,
+        },
+        {
+          title: "Project assigned successfully",
+          description: "Student notified with deadline and instructions.",
+          variant: "success",
+        }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const updateStudentProfile = useCallback(
     (studentId: string, patch: Partial<StudentProfile>) => {
-      setDb((prev) => PhoenixRepository.updateStudentProfile(prev, studentId, patch));
-      addToast({ title: "Profile settings saved", variant: "success" });
+      void sendScopedOperation(
+        { action: "update_student_profile", studentId, patch },
+        { title: "Profile & privacy settings saved", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const requestMentorship = useCallback(
     (req: Omit<MentorshipRequest, "id" | "createdAt" | "status">) => {
-      setDb((prev) => PhoenixRepository.addMentorshipRequest(prev, req));
-      addToast({
-        title: "Mentorship request sent",
-        description: "Industry mentor will review your topic shortly.",
-        variant: "success",
-      });
+      void sendScopedOperation(
+        { action: "request_mentorship", ...req },
+        {
+          title: "Mentorship request sent",
+          description: "Industry mentor will review your topic shortly.",
+          variant: "success",
+        }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const createJob = useCallback(
     (job: Omit<JobPosting, "id" | "createdAt" | "status">) => {
-      setDb((prev) => PhoenixRepository.createJobPosting(prev, job));
-      addToast({ title: "Job posting published", variant: "success" });
+      void sendScopedOperation(
+        { action: "create_job", job },
+        { title: "Job posting published", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
-  const toggleJobStatus = useCallback((jobId: string, status: JobPosting["status"]) => {
-    setDb((prev) => PhoenixRepository.toggleJobStatus(prev, jobId, status));
-  }, []);
+  const toggleJobStatus = useCallback(
+    (jobId: string, status: JobPosting["status"]) => {
+      void sendScopedOperation({ action: "toggle_job_status", jobId, status });
+    },
+    [sendScopedOperation]
+  );
 
   const updateApplicationStatus = useCallback(
     (params: {
@@ -549,13 +645,15 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       coverNote: string;
       recruiterNotes?: string;
     }) => {
-      setDb((prev) => PhoenixRepository.applyOrShortlistCandidate(prev, params));
-      addToast({
-        title: `Candidate status: ${params.status.replace("_", " ")}`,
-        variant: "success",
-      });
+      void sendScopedOperation(
+        { action: "update_application", ...params },
+        {
+          title: `Application status: ${params.status.replace("_", " ")}`,
+          variant: "success",
+        }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const scheduleInterview = useCallback(
@@ -570,71 +668,101 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       interviewer: string;
       notes?: string;
     }) => {
-      setDb((prev) => PhoenixRepository.scheduleInterview(prev, params));
-      addToast({ title: "Interview scheduled", variant: "success" });
+      void sendScopedOperation(
+        { action: "schedule_interview", ...params },
+        { title: "Interview scheduled", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const updateInterviewStatus = useCallback(
     (interviewId: string, status: InterviewRecord["status"], notes?: string) => {
-      setDb((prev) => PhoenixRepository.updateInterviewStatus(prev, interviewId, status, notes));
-      addToast({ title: `Interview marked ${status}`, variant: "info" });
+      void sendScopedOperation(
+        { action: "update_interview", interviewId, status, notes },
+        { title: `Interview marked ${status}`, variant: "info" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const scheduleGuidanceMeeting = useCallback(
     (meeting: Omit<GuidanceMeeting, "id" | "status">) => {
-      setDb((prev) => PhoenixRepository.scheduleGuidanceMeeting(prev, meeting));
-      addToast({ title: "Guidance meeting scheduled", variant: "success" });
+      void sendScopedOperation(
+        {
+          action: "schedule_meeting",
+          studentId: meeting.studentId,
+          title: meeting.title,
+          scheduledDate: meeting.scheduledDate,
+          focusArea: meeting.focusArea,
+        },
+        { title: "Guidance meeting scheduled", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const completeGuidanceMeeting = useCallback(
     (meetingId: string, summaryNotes: string) => {
-      setDb((prev) => PhoenixRepository.completeGuidanceMeeting(prev, meetingId, summaryNotes));
-      addToast({ title: "Guidance meeting notes saved", variant: "success" });
+      void sendScopedOperation(
+        { action: "complete_meeting", meetingId, summaryNotes },
+        { title: "Guidance meeting notes saved", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const createCustomProject = useCallback(
     (project: Omit<ProjectDefinition, "id">) => {
-      setDb((prev) => PhoenixRepository.createCustomProject(prev, project));
-      addToast({ title: "New project added to library", variant: "success" });
+      void sendScopedOperation(
+        { action: "create_custom_project", project },
+        { title: "New project added to library", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const addStudentRecord = useCallback(
     (student: Omit<StudentProfile, "id">) => {
-      setDb((prev) => PhoenixRepository.addStudentRecord(prev, student));
-      addToast({ title: "Student profile created", variant: "success" });
+      void sendScopedOperation(
+        { action: "add_student_record", student },
+        { title: "Student profile created", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
   const updateCareerPrep = useCallback(
     (studentId: string, patch: Partial<CareerPrepProgress>) => {
-      setDb((prev) => PhoenixRepository.updateCareerPrep(prev, studentId, patch));
-      addToast({ title: "Career prep progress updated", variant: "success" });
+      void sendScopedOperation(
+        { action: "update_career_prep", studentId, patch },
+        { title: "Career prep progress updated", variant: "success" }
+      );
     },
-    [addToast]
+    [sendScopedOperation]
   );
 
-  const markNotificationRead = useCallback((notifId: string) => {
-    setDb((prev) => PhoenixRepository.markNotificationRead(prev, notifId));
-  }, []);
+  const markNotificationRead = useCallback(
+    (notifId: string) => {
+      void sendScopedOperation({ action: "mark_notif_read", notifId });
+    },
+    [sendScopedOperation]
+  );
 
-  const dismissNotification = useCallback((notifId: string) => {
-    setDb((prev) => PhoenixRepository.dismissNotification(prev, notifId));
-  }, []);
+  const dismissNotification = useCallback(
+    (notifId: string) => {
+      void sendScopedOperation({ action: "dismiss_notif", notifId });
+    },
+    [sendScopedOperation]
+  );
 
-  const markAllNotificationsRead = useCallback((role: UserRole) => {
-    setDb((prev) => PhoenixRepository.markAllNotificationsRead(prev, role));
-  }, []);
+  const markAllNotificationsRead = useCallback(
+    (_role: UserRole) => {
+      void _role;
+      void sendScopedOperation({ action: "mark_all_notifs_read" });
+    },
+    [sendScopedOperation]
+  );
 
   return (
     <PhoenixContext.Provider
@@ -643,6 +771,8 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         session,
         isHydrated,
         syncStatus,
+        persistenceBackend,
+        aiEngineMode,
         loginWithCredentials,
         registerAccount,
         quickLoginRole,

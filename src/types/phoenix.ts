@@ -111,6 +111,15 @@ export interface CriterionScores {
   subjectKnowledge: number;
 }
 
+export interface AIEvaluationHistoryEntry {
+  version: number;
+  evaluatedAt: string;
+  overallScore: number;
+  provider: string;
+  modelName?: string;
+  rationale: string;
+}
+
 export interface AIEvaluationReport {
   id: string;
   submissionId: string;
@@ -123,7 +132,12 @@ export interface AIEvaluationReport {
   improvementSuggestions: string[];
   recommendedProjectIds: string[];
   isProvisional: boolean; // True until teacher finalizes
-  engineMode: "deterministic_demo" | "api_connected";
+  engineMode: "deterministic_fallback" | "deterministic_demo" | "live_ai";
+  provider?: string;
+  modelName?: string;
+  evaluationVersion?: number;
+  rationale?: string;
+  history?: AIEvaluationHistoryEntry[];
   summary: string;
 }
 
@@ -419,6 +433,33 @@ export interface NotificationItem {
   actionHref?: string;
 }
 
+export interface RevokedSessionRecord {
+  jti: string;
+  userId: string;
+  revokedAt: string;
+  expiresAt: string;
+}
+
+export interface ConsentRecord {
+  id: string;
+  studentId: string;
+  consentType: "recruiter_discovery" | "portfolio_share";
+  granted: boolean;
+  actorUserId: string;
+  recordedAt: string;
+}
+
+export interface AuditLogRecord {
+  id: string;
+  actorUserId: string;
+  actorRole: UserRole | "system" | "anonymous";
+  action: string;
+  targetType: string;
+  targetId?: string;
+  metadata?: Record<string, string | number | boolean>;
+  createdAt: string;
+}
+
 export interface PhoenixDatabase {
   version: number;
   revision?: number;
@@ -443,4 +484,7 @@ export interface PhoenixDatabase {
   guidanceMeetings: GuidanceMeeting[];
   careerPrep: CareerPrepProgress[];
   notifications: NotificationItem[];
+  revokedSessions?: RevokedSessionRecord[];
+  consentRecords?: ConsentRecord[];
+  auditLogs?: AuditLogRecord[];
 }

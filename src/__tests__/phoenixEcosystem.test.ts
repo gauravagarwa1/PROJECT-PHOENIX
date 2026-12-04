@@ -80,7 +80,7 @@ describe("PROJECT PHOENIX — Seed Integrity & Core Workflows", () => {
     );
 
     expect(report.isProvisional).toBe(true);
-    expect(report.engineMode).toBe("deterministic_demo");
+    expect(report.engineMode).toBe("deterministic_fallback");
     expect(report.overallScore).toBeGreaterThanOrEqual(52);
     expect(report.overallScore).toBeLessThanOrEqual(97);
     expect(Object.keys(report.criterionScores)).toHaveLength(6);

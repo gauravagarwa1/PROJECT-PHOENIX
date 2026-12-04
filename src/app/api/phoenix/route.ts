@@ -1,68 +1,696 @@
 import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
 import {
-  readServerDb,
-  resetServerDb,
-  sanitizeDatabaseForClient,
-  writeServerDb,
-} from "@/lib/serverDb";
+  appendAuditLog,
+  canAccessStudentRecord,
+  requireAuthenticatedActor,
+  requireRole,
+  scopeDatabaseForActor,
+} from "@/lib/authorization";
+import { writeServerDb } from "@/lib/serverDb";
+import { runAIEvaluationServer } from "@/services/aiEvaluationService";
+import { PhoenixRepository } from "@/services/phoenixRepository";
+import { computeCandidateJobMatch } from "@/services/recommendationService";
 import { PhoenixDatabase } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const db = await readServerDb();
+const criterionScoresSchema = z.object({
+  creativity: z.number().min(0).max(100),
+  problemSolving: z.number().min(0).max(100),
+  practicalImplementation: z.number().min(0).max(100),
+  researchQuality: z.number().min(0).max(100),
+  communication: z.number().min(0).max(100),
+  subjectKnowledge: z.number().min(0).max(100),
+});
+
+const operationSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("toggle_bookmark"),
+    studentId: z.string(),
+    projectId: z.string(),
+  }),
+  z.object({
+    action: z.literal("start_project"),
+    studentId: z.string(),
+    projectId: z.string(),
+  }),
+  z.object({
+    action: z.literal("toggle_milestone"),
+    studentId: z.string(),
+    projectId: z.string(),
+    milestoneId: z.string(),
+  }),
+  z.object({
+    action: z.literal("save_or_submit"),
+    studentId: z.string(),
+    projectId: z.string(),
+    mode: z.enum(["draft", "submit"]),
+    payload: z.object({
+      title: z.string().min(1),
+      summary: z.string(),
+      approach: z.string(),
+      deliverableUrl: z.string(),
+      artifactNotes: z.string(),
+      reflection: z.string(),
+    }),
+  }),
+  z.object({
+    action: z.literal("teacher_review"),
+    studentProjectId: z.string(),
+    decision: z.enum(["approved", "returned"]),
+    finalScore: z.number().min(0).max(100),
+    adjustedScores: criterionScoresSchema.optional(),
+    feedback: z.string().min(3),
+  }),
+  z.object({
+    action: z.literal("teacher_assign"),
+    studentId: z.string(),
+    projectId: z.string(),
+    deadline: z.string().min(4),
+    note: z.string().min(2),
+  }),
+  z.object({
+    action: z.literal("update_student_profile"),
+    studentId: z.string(),
+    patch: z.object({
+      bio: z.string().optional(),
+      location: z.string().optional(),
+      targetCareerId: z.string().optional(),
+      consentToRecruiterDiscovery: z.boolean().optional(),
+      privateCounsellorNotes: z.string().optional(),
+    }),
+  }),
+  z.object({
+    action: z.literal("request_mentorship"),
+    studentId: z.string(),
+    mentorId: z.string(),
+    topic: z.string().min(3),
+    message: z.string().min(5),
+  }),
+  z.object({
+    action: z.literal("update_career_prep"),
+    studentId: z.string(),
+    patch: z.object({
+      completedAssessments: z.array(z.string()).optional(),
+      completedMockInterviews: z.number().optional(),
+      aptitudeScore: z.number().min(0).max(100).optional(),
+      communicationScore: z.number().min(0).max(100).optional(),
+      resumeUpdatedAt: z.string().optional(),
+      resumeSummary: z.string().optional(),
+      completedCourseIds: z.array(z.string()).optional(),
+    }),
+  }),
+  z.object({
+    action: z.literal("create_job"),
+    job: z.object({
+      companyId: z.string(),
+      companyName: z.string(),
+      title: z.string().min(3),
+      location: z.string().min(2),
+      workMode: z.enum(["Hybrid", "Remote", "On-site"]),
+      employmentType: z.enum(["Full-time", "Graduate Trainee", "Internship-to-Hire"]),
+      salaryBand: z.string().min(2),
+      description: z.string().min(10),
+      requiredSkills: z.array(z.object({ name: z.string(), minLevel: z.number() })),
+      eligibleDegrees: z.array(z.string()),
+    }),
+  }),
+  z.object({
+    action: z.literal("toggle_job_status"),
+    jobId: z.string(),
+    status: z.enum(["open", "paused", "closed"]),
+  }),
+  z.object({
+    action: z.literal("update_application"),
+    jobId: z.string(),
+    candidateId: z.string(),
+    matchScore: z.number().min(0).max(100),
+    status: z.enum([
+      "applied",
+      "under_review",
+      "shortlisted",
+      "interview_scheduled",
+      "offer_extended",
+      "declined",
+    ]),
+    coverNote: z.string(),
+    recruiterNotes: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("schedule_interview"),
+    applicationId: z.string(),
+    jobId: z.string(),
+    candidateId: z.string(),
+    companyName: z.string(),
+    jobTitle: z.string(),
+    scheduledFor: z.string(),
+    mode: z.enum(["Video Panel", "Technical Assessment", "Portfolio Walkthrough"]),
+    interviewer: z.string(),
+    notes: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("update_interview"),
+    interviewId: z.string(),
+    status: z.enum(["scheduled", "completed", "rescheduled"]),
+    notes: z.string().optional(),
+  }),
+  z.object({
+    action: z.literal("schedule_meeting"),
+    studentId: z.string(),
+    title: z.string().min(3),
+    scheduledDate: z.string(),
+    focusArea: z.string().min(3),
+  }),
+  z.object({
+    action: z.literal("complete_meeting"),
+    meetingId: z.string(),
+    summaryNotes: z.string().min(3),
+  }),
+  z.object({
+    action: z.literal("create_custom_project"),
+    project: z.any(),
+  }),
+  z.object({
+    action: z.literal("add_student_record"),
+    student: z.any(),
+  }),
+  z.object({
+    action: z.literal("mark_notif_read"),
+    notifId: z.string(),
+  }),
+  z.object({
+    action: z.literal("dismiss_notif"),
+    notifId: z.string(),
+  }),
+  z.object({
+    action: z.literal("mark_all_notifs_read"),
+  }),
+  z.object({
+    action: z.literal("reset"),
+  }),
+]);
+
+export async function GET(req: NextRequest) {
+  const auth = await requireAuthenticatedActor(req);
+  if (!auth.ok) return auth.response;
+
+  const { actor, db } = auth.ctx;
   return NextResponse.json({
     ok: true,
     revision: db.revision ?? 1,
-    db: sanitizeDatabaseForClient(db),
+    db: scopeDatabaseForActor(db, actor),
   });
 }
 
 export async function POST(req: NextRequest) {
+  const auth = await requireAuthenticatedActor(req);
+  if (!auth.ok) return auth.response;
+
+  const { actor, db } = auth.ctx;
+
   try {
-    const body = (await req.json()) as { action?: string; db?: PhoenixDatabase };
-    if (body.action === "reset") {
-      const fresh = await resetServerDb();
-      return NextResponse.json({ ok: true, db: sanitizeDatabaseForClient(fresh) });
-    }
-    if (
-      body.db &&
-      typeof body.db.version === "number" &&
-      Array.isArray(body.db.students) &&
-      Array.isArray(body.db.projects)
-    ) {
-      // Preserve server-side password hashes & passwords so sanitized client state never wipes auth secrets
-      const currentServerDb = await readServerDb();
-      const serverAccountMap = new Map(
-        currentServerDb.accounts.map((a) => [a.id, a])
+    const raw = await req.json();
+    const parsed = operationSchema.safeParse(raw);
+    if (!parsed.success) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            parsed.error.issues[0]?.message ??
+            "Unsupported or invalid database operation. Unrestricted snapshot writes are disabled.",
+        },
+        { status: 400 }
       );
-      const mergedAccounts = body.db.accounts.map((clientAcc) => {
-        const srv = serverAccountMap.get(clientAcc.id);
-        return {
-          ...clientAcc,
-          passwordHash: srv?.passwordHash ?? clientAcc.passwordHash,
-          password: srv?.password ?? clientAcc.password,
-        };
-      });
-
-      const saved = await writeServerDb({
-        ...body.db,
-        accounts: mergedAccounts,
-      });
-
-      return NextResponse.json({
-        ok: true,
-        revision: saved.revision,
-        db: sanitizeDatabaseForClient(saved),
-      });
     }
-    return NextResponse.json(
-      { ok: false, error: "Invalid PhoenixDatabase payload" },
-      { status: 400 }
-    );
+
+    const op = parsed.data;
+    let nextDb: PhoenixDatabase = db;
+
+    switch (op.action) {
+      case "toggle_bookmark":
+      case "start_project":
+      case "toggle_milestone": {
+        const roleErr = requireRole(actor, ["student", "admin"]);
+        if (roleErr) return roleErr;
+        if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify another student's project state." },
+            { status: 403 }
+          );
+        }
+        if (op.action === "toggle_bookmark") {
+          nextDb = PhoenixRepository.toggleBookmark(db, op.studentId, op.projectId);
+        } else if (op.action === "start_project") {
+          nextDb = PhoenixRepository.startProject(db, op.studentId, op.projectId);
+        } else {
+          nextDb = PhoenixRepository.toggleMilestone(
+            db,
+            op.studentId,
+            op.projectId,
+            op.milestoneId
+          );
+        }
+        break;
+      }
+
+      case "save_or_submit": {
+        const roleErr = requireRole(actor, ["student", "admin"]);
+        if (roleErr) return roleErr;
+        if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot submit work on behalf of another student." },
+            { status: 403 }
+          );
+        }
+        const project = db.projects.find((p) => p.id === op.projectId);
+        if (!project) {
+          return NextResponse.json({ ok: false, error: "Project not found." }, { status: 404 });
+        }
+
+        const res = PhoenixRepository.saveProjectDraftOrSubmit(db, {
+          studentId: op.studentId,
+          projectId: op.projectId,
+          mode: op.mode,
+          payload: op.payload,
+        });
+        nextDb = res.db;
+
+        if (op.mode === "submit") {
+          const liveReport = await runAIEvaluationServer(
+            project,
+            res.updatedProgress,
+            nextDb.projects
+          );
+          nextDb = {
+            ...nextDb,
+            studentProjects: nextDb.studentProjects.map((sp) =>
+              sp.id === res.updatedProgress.id ? { ...sp, aiReport: liveReport } : sp
+            ),
+          };
+          nextDb = appendAuditLog(nextDb, {
+            actorUserId: actor.accountId,
+            actorRole: actor.role,
+            action: "PROJECT_SUBMITTED_AI_EVALUATED",
+            targetType: "submission",
+            targetId: res.updatedProgress.id,
+            metadata: {
+              projectId: op.projectId,
+              engineMode: liveReport.engineMode,
+              score: liveReport.overallScore,
+            },
+          });
+        }
+        break;
+      }
+
+      case "teacher_review": {
+        const roleErr = requireRole(actor, ["teacher", "admin"]);
+        if (roleErr) return roleErr;
+        const targetSp = db.studentProjects.find((sp) => sp.id === op.studentProjectId);
+        if (!targetSp) {
+          return NextResponse.json({ ok: false, error: "Submission not found." }, { status: 404 });
+        }
+        const student = db.students.find((s) => s.id === targetSp.studentId);
+        if (!student || !canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: not authorized to grade this student." },
+            { status: 403 }
+          );
+        }
+
+        const teacher = db.teachers.find((t) => t.id === actor.linkedProfileId);
+        nextDb = PhoenixRepository.reviewSubmissionAsTeacher(db, {
+          studentProjectId: op.studentProjectId,
+          teacherId: actor.linkedProfileId,
+          teacherName: teacher?.name ?? actor.name,
+          decision: op.decision,
+          finalScore: op.finalScore,
+          adjustedScores: op.adjustedScores,
+          feedback: op.feedback,
+        });
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: op.decision === "approved" ? "TEACHER_APPROVED_SUBMISSION" : "TEACHER_RETURNED_SUBMISSION",
+          targetType: "submission",
+          targetId: op.studentProjectId,
+          metadata: { studentId: student.id, finalScore: op.finalScore },
+        });
+        break;
+      }
+
+      case "teacher_assign": {
+        const roleErr = requireRole(actor, ["teacher", "admin"]);
+        if (roleErr) return roleErr;
+        const student = db.students.find((s) => s.id === op.studentId);
+        if (!student || !canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: not authorized to assign projects to this student." },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.assignProjectToStudent(db, {
+          studentId: op.studentId,
+          projectId: op.projectId,
+          teacherId: actor.linkedProfileId,
+          deadline: op.deadline,
+          note: op.note,
+        });
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "PROJECT_ASSIGNED",
+          targetType: "student",
+          targetId: op.studentId,
+          metadata: { projectId: op.projectId, deadline: op.deadline },
+        });
+        break;
+      }
+
+      case "update_student_profile": {
+        const student = db.students.find((s) => s.id === op.studentId);
+        if (!student) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (actor.role === "student" && student.id !== actor.linkedProfileId) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot edit another student's profile." },
+            { status: 403 }
+          );
+        }
+        if (actor.role === "counsellor") {
+          if (!canAccessStudentRecord(actor, student, db)) {
+            return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+          }
+          nextDb = PhoenixRepository.updateStudentProfile(db, op.studentId, {
+            privateCounsellorNotes: op.patch.privateCounsellorNotes,
+          });
+          nextDb = appendAuditLog(nextDb, {
+            actorUserId: actor.accountId,
+            actorRole: actor.role,
+            action: "COUNSELLOR_NOTES_UPDATED",
+            targetType: "student",
+            targetId: op.studentId,
+          });
+          break;
+        }
+        if (actor.role !== "student" && actor.role !== "admin") {
+          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        }
+
+        // Enforce server-side child safety on consent changes
+        const requestedConsent = op.patch.consentToRecruiterDiscovery;
+        if (requestedConsent === true && !student.isAdultEligibleForRecruitment) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "Child safety lock: school-age learners cannot enable recruiter discovery.",
+            },
+            { status: 403 }
+          );
+        }
+
+        const safePatch = {
+          bio: op.patch.bio,
+          location: op.patch.location,
+          targetCareerId: op.patch.targetCareerId,
+          consentToRecruiterDiscovery:
+            requestedConsent !== undefined ? requestedConsent : student.consentToRecruiterDiscovery,
+        };
+        nextDb = PhoenixRepository.updateStudentProfile(db, op.studentId, safePatch);
+
+        if (requestedConsent !== undefined) {
+          const consentId = `con-${Date.now()}`;
+          nextDb = {
+            ...nextDb,
+            consentRecords: [
+              {
+                id: consentId,
+                studentId: student.id,
+                consentType: "recruiter_discovery",
+                granted: Boolean(student.isAdultEligibleForRecruitment && requestedConsent),
+                actorUserId: actor.accountId,
+                recordedAt: new Date().toISOString(),
+              },
+              ...(nextDb.consentRecords ?? []),
+            ],
+          };
+          nextDb = appendAuditLog(nextDb, {
+            actorUserId: actor.accountId,
+            actorRole: actor.role,
+            action: requestedConsent ? "RECRUITER_CONSENT_GRANTED" : "RECRUITER_CONSENT_WITHDRAWN",
+            targetType: "student",
+            targetId: student.id,
+          });
+        }
+        break;
+      }
+
+      case "request_mentorship": {
+        const roleErr = requireRole(actor, ["student", "admin"]);
+        if (roleErr) return roleErr;
+        if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
+          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        }
+        nextDb = PhoenixRepository.addMentorshipRequest(db, {
+          studentId: op.studentId,
+          mentorId: op.mentorId,
+          topic: op.topic,
+          message: op.message,
+        });
+        break;
+      }
+
+      case "update_career_prep": {
+        const roleErr = requireRole(actor, ["student", "admin"]);
+        if (roleErr) return roleErr;
+        if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
+          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        }
+        nextDb = PhoenixRepository.updateCareerPrep(db, op.studentId, op.patch);
+        break;
+      }
+
+      case "create_job": {
+        const roleErr = requireRole(actor, ["recruiter", "admin"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.createJobPosting(db, op.job);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "JOB_CREATED",
+          targetType: "job",
+          targetId: op.job.title,
+        });
+        break;
+      }
+
+      case "toggle_job_status": {
+        const roleErr = requireRole(actor, ["recruiter", "admin"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.toggleJobStatus(db, op.jobId, op.status);
+        break;
+      }
+
+      case "update_application": {
+        const roleErr = requireRole(actor, ["student", "recruiter", "admin"]);
+        if (roleErr) return roleErr;
+        const candidate = db.students.find((s) => s.id === op.candidateId);
+        if (!candidate) {
+          return NextResponse.json({ ok: false, error: "Candidate not found." }, { status: 404 });
+        }
+        if (
+          !candidate.isAdultEligibleForRecruitment ||
+          (actor.role === "recruiter" && !candidate.consentToRecruiterDiscovery)
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "Privacy safeguard: candidate is either school-age or has not consented to recruitment.",
+            },
+            { status: 403 }
+          );
+        }
+        if (actor.role === "student" && candidate.id !== actor.linkedProfileId) {
+          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        }
+        const job = db.jobs.find((j) => j.id === op.jobId);
+        const computedMatch = job
+          ? computeCandidateJobMatch(candidate, job, db.studentProjects).matchScore
+          : op.matchScore;
+
+        nextDb = PhoenixRepository.applyOrShortlistCandidate(db, {
+          jobId: op.jobId,
+          candidateId: op.candidateId,
+          matchScore: computedMatch,
+          status: actor.role === "student" ? "applied" : op.status,
+          coverNote: op.coverNote,
+          recruiterNotes: actor.role === "student" ? undefined : op.recruiterNotes,
+        });
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "APPLICATION_UPDATED",
+          targetType: "application",
+          targetId: `${op.jobId}:${op.candidateId}`,
+          metadata: { status: actor.role === "student" ? "applied" : op.status },
+        });
+        break;
+      }
+
+      case "schedule_interview": {
+        const roleErr = requireRole(actor, ["recruiter", "admin"]);
+        if (roleErr) return roleErr;
+        const candidate = db.students.find((s) => s.id === op.candidateId);
+        if (
+          !candidate ||
+          !candidate.isAdultEligibleForRecruitment ||
+          !candidate.consentToRecruiterDiscovery
+        ) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: candidate is not eligible/consented for recruitment." },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.scheduleInterview(db, op);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "INTERVIEW_SCHEDULED",
+          targetType: "interview",
+          targetId: op.candidateId,
+          metadata: { jobId: op.jobId },
+        });
+        break;
+      }
+
+      case "update_interview": {
+        const roleErr = requireRole(actor, ["recruiter", "admin"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.updateInterviewStatus(db, op.interviewId, op.status, op.notes);
+        break;
+      }
+
+      case "schedule_meeting": {
+        const roleErr = requireRole(actor, ["counsellor", "admin"]);
+        if (roleErr) return roleErr;
+        const student = db.students.find((s) => s.id === op.studentId);
+        if (!student || !canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        }
+        nextDb = PhoenixRepository.scheduleGuidanceMeeting(db, {
+          studentId: op.studentId,
+          counsellorId: actor.linkedProfileId,
+          title: op.title,
+          scheduledDate: op.scheduledDate,
+          focusArea: op.focusArea,
+        });
+        break;
+      }
+
+      case "complete_meeting": {
+        const roleErr = requireRole(actor, ["counsellor", "admin"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.completeGuidanceMeeting(db, op.meetingId, op.summaryNotes);
+        break;
+      }
+
+      case "create_custom_project": {
+        const roleErr = requireRole(actor, ["admin", "teacher"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.createCustomProject(db, op.project);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "PROJECT_CREATED",
+          targetType: "project",
+          targetId: op.project?.title,
+        });
+        break;
+      }
+
+      case "add_student_record": {
+        const roleErr = requireRole(actor, ["admin"]);
+        if (roleErr) return roleErr;
+        nextDb = PhoenixRepository.addStudentRecord(db, op.student);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "ADMIN_ENROLLED_STUDENT",
+          targetType: "student",
+          targetId: op.student?.email,
+        });
+        break;
+      }
+
+      case "mark_notif_read": {
+        const target = db.notifications.find((n) => n.id === op.notifId);
+        if (
+          target &&
+          (target.recipientRole === actor.role ||
+            target.recipientRole === "all" ||
+            actor.role === "admin")
+        ) {
+          nextDb = PhoenixRepository.markNotificationRead(db, op.notifId);
+        }
+        break;
+      }
+
+      case "dismiss_notif": {
+        const target = db.notifications.find((n) => n.id === op.notifId);
+        if (
+          target &&
+          (target.recipientRole === actor.role ||
+            target.recipientRole === "all" ||
+            actor.role === "admin")
+        ) {
+          nextDb = PhoenixRepository.dismissNotification(db, op.notifId);
+        }
+        break;
+      }
+
+      case "mark_all_notifs_read": {
+        nextDb = PhoenixRepository.markAllNotificationsRead(db, actor.role);
+        break;
+      }
+
+      case "reset": {
+        const roleErr = requireRole(actor, ["admin"]);
+        if (roleErr) return roleErr;
+        if (
+          process.env.NODE_ENV === "production" &&
+          process.env.ALLOW_DEMO_RESET !== "true"
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "Demo data reset is disabled in production unless ALLOW_DEMO_RESET=true.",
+            },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.resetDemoData();
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "ADMIN_RESET_DEMO_DATA",
+          targetType: "database",
+          targetId: "main",
+        });
+        break;
+      }
+    }
+
+    const saved = await writeServerDb(nextDb);
+    return NextResponse.json({
+      ok: true,
+      revision: saved.revision,
+      db: scopeDatabaseForActor(saved, actor),
+    });
   } catch {
     return NextResponse.json(
-      { ok: false, error: "Malformed JSON request" },
+      { ok: false, error: "Malformed request or operation failed." },
       { status: 400 }
     );
   }

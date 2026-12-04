@@ -1,14 +1,68 @@
 import crypto from "crypto";
 import { UserRole } from "@/types/phoenix";
+import { SESSION_COOKIE_NAME } from "./constants";
 
-export const SESSION_COOKIE_NAME = "phoenix_session";
+export { SESSION_COOKIE_NAME };
 
-function getAuthSecret(): string {
-  return (
-    process.env.PHOENIX_AUTH_SECRET ||
-    process.env.NEXTAUTH_SECRET ||
-    "phoenix-local-runtime-secret-change-in-prod"
-  );
+export class AuthConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AuthConfigurationError";
+  }
+}
+
+const globalAuthStore = globalThis as unknown as {
+  __phoenixDevSecret?: string;
+};
+
+/**
+ * Resolves the HMAC signing secret strictly from environment variables in production.
+ * Never falls back to a hardcoded string in production.
+ */
+export function getAuthSecret(): string {
+  const configured =
+    process.env.PHOENIX_AUTH_SECRET || process.env.NEXTAUTH_SECRET;
+
+  if (configured && configured.trim().length >= 32) {
+    return configured.trim();
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    throw new AuthConfigurationError(
+      "PHOENIX_AUTH_SECRET environment variable must be set to at least 32 characters in production."
+    );
+  }
+
+  // Non-production local development/test only: generate a per-process ephemeral secret
+  if (!globalAuthStore.__phoenixDevSecret) {
+    globalAuthStore.__phoenixDevSecret = crypto.randomBytes(32).toString("hex");
+  }
+  return globalAuthStore.__phoenixDevSecret;
+}
+
+export function isDemoAuthEnabled(): boolean {
+  if (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "true") return true;
+  if (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "false") return false;
+  return process.env.NODE_ENV !== "production";
+}
+
+export function validatePasswordStrength(password: string): {
+  valid: boolean;
+  message?: string;
+} {
+  if (password.length < 8) {
+    return { valid: false, message: "Password must be at least 8 characters long." };
+  }
+  if (!/[A-Z]/.test(password)) {
+    return { valid: false, message: "Password must include at least one uppercase letter." };
+  }
+  if (!/[a-z]/.test(password)) {
+    return { valid: false, message: "Password must include at least one lowercase letter." };
+  }
+  if (!/[0-9]/.test(password)) {
+    return { valid: false, message: "Password must include at least one number." };
+  }
+  return { valid: true };
 }
 
 export function hashPassword(password: string): string {
@@ -28,22 +82,27 @@ export function verifyPassword(password: string, storedHash: string): boolean {
 }
 
 export interface SignedSessionPayload {
+  jti: string;
   accountId: string;
   role: UserRole;
   email: string;
   name: string;
   linkedProfileId: string;
   isDemo?: boolean;
+  iat: number;
   exp: number;
 }
 
 export function signSessionToken(
-  payload: Omit<SignedSessionPayload, "exp">,
+  payload: Omit<SignedSessionPayload, "jti" | "iat" | "exp">,
   ttlSeconds = 60 * 60 * 24 * 7
 ): string {
+  const nowSec = Math.floor(Date.now() / 1000);
   const fullPayload: SignedSessionPayload = {
     ...payload,
-    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+    jti: crypto.randomUUID(),
+    iat: nowSec,
+    exp: nowSec + ttlSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), "utf-8").toString("base64url");
   const sig = crypto
@@ -71,7 +130,7 @@ export function verifySessionToken(token: string | undefined): SignedSessionPayl
     const parsed = JSON.parse(
       Buffer.from(encoded, "base64url").toString("utf-8")
     ) as SignedSessionPayload;
-    if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
+    if (!parsed.exp || !parsed.jti || parsed.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
     return parsed;

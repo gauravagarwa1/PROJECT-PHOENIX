@@ -26,7 +26,12 @@ import { AcademicStageId, UserRole } from "@/types/phoenix";
 const registerSchema = z.object({
   name: z.string().min(2, "Enter your full name (at least 2 characters)"),
   email: z.string().email("Enter a valid email address"),
-  password: z.string().min(6, "Password must be at least 6 characters"),
+  password: z
+    .string()
+    .min(8, "Password must be at least 8 characters")
+    .regex(/[A-Z]/, "Include at least one uppercase letter")
+    .regex(/[a-z]/, "Include at least one lowercase letter")
+    .regex(/[0-9]/, "Include at least one number"),
   role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
   institution: z.string().min(2, "Enter school, college, or organization name"),
   location: z.string().optional(),
@@ -207,11 +212,13 @@ export default function RegisterPage() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-navy mb-1">Password (min 6 chars)</label>
+                <label className="block text-xs font-bold text-navy mb-1">
+                  Password (8+ chars, upper, lower & number)
+                </label>
                 <input
                   type="password"
                   {...register("password")}
-                  placeholder="Create a secure password"
+                  placeholder="e.g., Phoenix2026"
                   className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
                 />
                 {errors.password && <p className="text-xs text-rose-600 mt-1">{errors.password.message}</p>}
@@ -316,12 +323,13 @@ export default function RegisterPage() {
               <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-navy mb-1">
-                    Child&apos;s Registered Student Email (optional)
+                    Child&apos;s Registered Student Email (Required)
                   </label>
                   <input
                     type="email"
+                    required
                     {...register("childEmail")}
-                    placeholder="e.g., student@phoenix.demo or your child's email"
+                    placeholder="Enter your child's registered student email"
                     className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
                   />
                 </div>

@@ -127,7 +127,9 @@ export function PortalShell({
   const {
     db,
     session,
+    isHydrated,
     syncStatus,
+    persistenceBackend,
     quickLoginRole,
     logout,
     markNotificationRead,
@@ -160,6 +162,54 @@ export function PortalShell({
     await quickLoginRole(targetRole);
     router.push(`/${targetRole}`);
   };
+
+  if (isHydrated && !session) {
+    return (
+      <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl border border-phoenix-200 bg-white p-8 shadow-card text-center space-y-4">
+          <div className="h-12 w-12 rounded-2xl bg-phoenix-100 text-phoenix-700 flex items-center justify-center mx-auto">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h1 className="text-xl font-bold text-navy font-display">Sign In Required</h1>
+          <p className="text-xs text-navy-600 leading-relaxed">
+            Your session expired or you are not signed in. Please sign in to access the {ROLE_LABELS[role]}.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <Link href="/login" className="rounded-xl bg-phoenix-gradient px-5 py-2.5 text-xs font-bold text-white">
+              Go to Sign In
+            </Link>
+            <Link href="/register" className="rounded-xl border border-phoenix-200 px-5 py-2.5 text-xs font-bold text-navy">
+              Create Account
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (isHydrated && session && session.role !== role) {
+    return (
+      <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl border border-rose-200 bg-white p-8 shadow-card text-center space-y-4">
+          <div className="h-12 w-12 rounded-2xl bg-rose-100 text-rose-700 flex items-center justify-center mx-auto">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h1 className="text-xl font-bold text-navy font-display">Access Restricted</h1>
+          <p className="text-xs text-navy-600 leading-relaxed">
+            You are signed in as <strong>{session.name}</strong> ({session.role}). Your role does not have permission to view the <strong>{ROLE_LABELS[role]}</strong>.
+          </p>
+          <div className="flex justify-center gap-3 pt-2">
+            <Link
+              href={`/${session.role}`}
+              className="rounded-xl bg-phoenix-gradient px-5 py-2.5 text-xs font-bold text-white"
+            >
+              Return to My {session.role} Portal
+            </Link>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   const SidebarContent = (
     <div className="flex flex-col h-full bg-white border-r border-phoenix-100">
@@ -287,35 +337,46 @@ export function PortalShell({
             <div className="hidden sm:flex items-center gap-2 rounded-full bg-phoenix-50 border border-phoenix-200 px-3 py-1 text-xs font-medium text-phoenix-800">
               <span
                 className={`h-2 w-2 rounded-full ${
-                  syncStatus === "live" ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
+                  persistenceBackend === "unconfigured"
+                    ? "bg-rose-500"
+                    : syncStatus === "live"
+                      ? "bg-emerald-500 animate-pulse"
+                      : "bg-amber-500"
                 }`}
               />
               <ShieldCheck className="h-3.5 w-3.5 text-phoenix-600" />
               <span>
-                {syncStatus === "live" ? "Real-Time Server Sync" : "Local Sync"} ·{" "}
-                {session && !session.isDemo ? session.email : "Sandbox / Demo"}
+                {persistenceBackend === "supabase-postgres"
+                  ? "Supabase Live"
+                  : persistenceBackend === "unconfigured"
+                    ? "DB Unconfigured"
+                    : "Dev Sync"}{" "}
+                · {session && !session.isDemo ? session.email : "Demo Session"}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5">
-            {/* Quick Role Switcher for Competition Evaluation */}
-            <label className="sr-only" htmlFor="quick-role-switch">
-              Switch Demo Role
-            </label>
-            <select
-              id="quick-role-switch"
-              value={role}
-              onChange={(e) => handleSwitchRole(e.target.value as UserRole)}
-              className="rounded-xl border border-phoenix-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
-            >
-              <option value="student">Role: Student (Aarav · Class 10)</option>
-              <option value="teacher">Role: Teacher (Meera Nair)</option>
-              <option value="parent">Role: Parent (Rajesh Sharma)</option>
-              <option value="counsellor">Role: Counsellor (Dr. Kavita Rao)</option>
-              <option value="admin">Role: Institution Admin</option>
-              <option value="recruiter">Role: Recruiter (NovaPay Labs)</option>
-            </select>
+            {session?.isDemo && (
+              <>
+                <label className="sr-only" htmlFor="quick-role-switch">
+                  Switch Demo Role
+                </label>
+                <select
+                  id="quick-role-switch"
+                  value={role}
+                  onChange={(e) => handleSwitchRole(e.target.value as UserRole)}
+                  className="rounded-xl border border-phoenix-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                >
+                  <option value="student">Demo: Student (Aarav)</option>
+                  <option value="teacher">Demo: Teacher (Meera)</option>
+                  <option value="parent">Demo: Parent (Rajesh)</option>
+                  <option value="counsellor">Demo: Counsellor (Kavita)</option>
+                  <option value="admin">Demo: Institution Admin</option>
+                  <option value="recruiter">Demo: Recruiter (NovaPay)</option>
+                </select>
+              </>
+            )}
 
             {/* Notification Center Button */}
             <div className="relative">

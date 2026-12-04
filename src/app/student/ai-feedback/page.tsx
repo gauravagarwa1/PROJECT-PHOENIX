@@ -134,8 +134,21 @@ export default function StudentAIFeedbackPage() {
                       {activeItem.aiReport.summary}
                     </p>
                   </div>
-                  <div className="mt-6 pt-4 border-t border-white/20 text-xs text-phoenix-100">
-                    Engine: Deterministic Rubric Simulator (No external LLM key required)
+                  <div className="mt-6 pt-4 border-t border-white/20 text-xs text-phoenix-100 space-y-1">
+                    <p>
+                      Engine:{" "}
+                      <strong>
+                        {activeItem.aiReport.engineMode === "live_ai"
+                          ? `Live AI (${activeItem.aiReport.provider} · ${activeItem.aiReport.modelName})`
+                          : "Deterministic Rubric Fallback (No live AI key configured)"}
+                      </strong>
+                    </p>
+                    {activeItem.aiReport.evaluationVersion && (
+                      <p>Evaluation Version: v{activeItem.aiReport.evaluationVersion}</p>
+                    )}
+                    {activeItem.aiReport.rationale && (
+                      <p className="text-[11px] opacity-90">{activeItem.aiReport.rationale}</p>
+                    )}
                   </div>
                 </HoverLiftCard>
 

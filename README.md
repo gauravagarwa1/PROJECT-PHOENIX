@@ -1,110 +1,103 @@
-# PROJECT PHOENIX — Student Development & Career Discovery Prototype
+# PROJECT PHOENIX — Student Development, Career Discovery & Employment Ecosystem
 
 **Discover. Develop. Demonstrate. Become.**
 
-Project Phoenix is a multi-role demonstration application exploring a continuous learning and career-readiness journey from Class 6 through graduation and employment. It brings project-based learning, student submissions, provisional rubric feedback, teacher review, skill development, guidance, and consent-oriented graduate discovery into one interface.
+Project Phoenix is a multi-role full-stack educational and career development platform spanning **Class 6 through Graduation and Consent-Based Employment**, built with Next.js 15 App Router, React 19, TypeScript, Tailwind CSS, Supabase PostgreSQL, and provider-independent AI evaluation.
 
-**Live demo:** [phoenix-origin.vercel.app](https://phoenix-origin.vercel.app)  
-**Source:** [github.com/gauravagarwa1/PROJECT-PHOENIX](https://github.com/gauravagarwa1/PROJECT-PHOENIX)
+**Live Production URL:** [phoenix-origin.vercel.app](https://phoenix-origin.vercel.app)  
+**Source Repository:** [github.com/gauravagarwa1/PROJECT-PHOENIX](https://github.com/gauravagarwa1/PROJECT-PHOENIX)
 
-## Current technology
+---
 
-- **Framework:** Next.js 15 App Router
-- **UI:** React 19, TypeScript, Tailwind CSS
-- **Motion and charts:** Framer Motion, Recharts, Lucide React
-- **Forms and validation:** React Hook Form, Zod
-- **State:** PhoenixContext and browser localStorage
-- **API:** Next.js route handlers
-- **Tests:** Vitest
+## Architecture & Security Summary
 
-## Portals and product areas
+See [docs/ARCHITECTURE_AND_SECURITY.md](docs/ARCHITECTURE_AND_SECURITY.md) for detailed API, RBAC, database, and AI documentation.
 
-- **Public landing and explorer:** six-stage learning journey, stakeholder overview, and curriculum/project browser.
-- **Student portal:** project library, bookmarks, milestones, drafts and submissions, provisional feedback, skills, interests, career exploration, and portfolio records.
-- **Teacher portal:** student roster, assignment, submission review, final grading, and feedback history.
-- **Parent portal:** child progress, development timeline, skills/interests, teacher feedback, and reports.
-- **Counsellor portal:** student guidance, stream exploration, career pathways, meetings, and reports.
-- **Institution admin portal:** student/teacher management, academic structure, analytics, and JSON import/export/reset.
-- **Recruiter portal:** job management and consent-oriented candidate discovery.
+### Six Role-Scoped Portals
+1. **Student Portal (`/student/*`):** Project library (29 seeded projects), milestones, drafts/submissions, provisional AI feedback, verified skills, interests, career discovery, skill gap analysis, higher-ed specializations, industry challenges & mentors, consent-gated job discovery (adults only), portfolio, and certificates.
+2. **Teacher Portal (`/teacher/*`):** Authorized student roster, project assignments, submission review & final grading (approvals update verified skills and issue certificates), analytics, and feedback history.
+3. **Parent Portal (`/parent/*`):** Linked child development timeline, project progress, skills/interests, teacher feedback, and annual report (private counsellor notes never exposed).
+4. **Counsellor Portal (`/counsellor/*`):** Assigned student evidence profiles, private counselling notes, interest/skill assessments, non-coercive stream exploration, career pathways, and guidance meetings.
+5. **Institution Admin Portal (`/admin/*`):** Institutional users, academic structure, project briefs, analytics, persistence status, and immutable security audit logs.
+6. **Recruiter Portal (`/recruiter/*`):** Job management, consenting adult candidate discovery (school-age Class 6–12 minors strictly excluded at DB + API layers), match reports, applications, and interview scheduling.
 
-The demo seed data currently includes 29 projects and sample personas for each portal. Sample profiles and outcomes are illustrative demonstration records, not real students or verified institutional records.
+### Authentication, RBAC & Privacy Safeguards
+- **Salted `scrypt` password hashing** (`src/lib/auth.ts`) with password strength enforcement (8+ chars, upper, lower, digit).
+- **HMAC-SHA256 signed `HttpOnly` session cookies** with unique `jti`, server-side **session revocation** on logout (`revoked_sessions`), and **login brute-force rate limiting** (`src/lib/rateLimit.ts`, 5 failures / 15 min → HTTP `429`).
+- **Strict secret management:** Production requires `PHOENIX_AUTH_SECRET` (32+ chars) with zero hardcoded production fallback.
+- **Scoped server-side RBAC (`src/lib/authorization.ts`) & edge guard (`src/middleware.ts`):** Unrestricted full-DB snapshot writes on `/api/phoenix` have been removed; every mutation runs through Zod-validated, role-verified actions with ownership checks and audit logging.
+- **Child Safety:** School-age learners (`age < 18` or Class 6–12) cannot opt into recruitment discovery (enforced via Postgres `CHECK` constraints, server authorization, and `/api/candidates`).
 
-## Demo access
+### Live AI Evaluation (Provider-Independent)
+- Implemented in `src/services/aiEvaluationService.ts` (`runAIEvaluationServer`).
+- Supports `AI_PROVIDER=gemini` (`GEMINI_API_KEY`) or `AI_PROVIDER=openai` (`OPENAI_API_KEY`) with PII stripped from prompts and strict Zod validation (`aiProviderOutputSchema`).
+- Falls back cleanly to a clearly labelled deterministic rubric evaluator (`deterministic_fallback`) when no AI API key is configured.
+- All AI evaluations remain **provisional** until reviewed and approved by a human teacher.
 
-The sign-in page provides six role cards and an **Instant Enter** action. Demo credentials shown in the app are:
+---
 
-| Role | Demo email |
-|---|---|
-| Student | `student@phoenix.demo` |
-| Teacher | `teacher@phoenix.demo` |
-| Parent | `parent@phoenix.demo` |
-| Counsellor | `counsellor@phoenix.demo` |
-| Administrator | `admin@phoenix.demo` |
-| Recruiter | `recruiter@phoenix.demo` |
+## Environment Variables
 
-The displayed password for all seeded accounts is `Phoenix123`. These are public demo credentials. Do not reuse them or treat the role selector as production authentication.
+Copy `.env.example` to `.env.local` for local runs, or configure in **Vercel → Project Settings → Environment Variables**:
 
-## Student-to-teacher workflow
-
-1. A student opens a seeded project, tracks milestones, and saves a draft or submission.
-2. The deterministic evaluation engine scores six rubric dimensions and produces provisional feedback.
-3. The teacher reviews the submission and either approves it with a final score or returns it for revision.
-4. Teacher approval updates the demo student's skill record, completion count, certificate, notifications, and parent-facing summary.
-
-The evaluation engine is a deterministic demo rubric, not an external AI model. Its results remain provisional until a teacher makes the final decision.
-
-## API routes
-
-| Method | Route | Purpose |
+| Variable | Required? | Purpose |
 |---|---|---|
-| GET | `/api/health` | Runtime and seed-data health summary |
-| GET / POST | `/api/phoenix` | Read or write a demo JSON database snapshot; POST also supports reset |
-| POST | `/api/evaluate` | Run deterministic provisional evaluation |
-| GET | `/api/candidates` | Return candidates filtered by demo eligibility/consent rules |
+| `PHOENIX_AUTH_SECRET` | **Required in production** | 32+ char secret for HMAC-SHA256 session tokens |
+| `NEXT_PUBLIC_SUPABASE_URL` | Required for Supabase | Supabase project URL (`https://<ref>.supabase.co`) |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Required for Supabase | Supabase publishable/anon key |
+| `SUPABASE_URL` | Required for server DB | Supabase project URL (server-only) |
+| `SUPABASE_SERVICE_ROLE_KEY` | **Required for server DB** | Server-only service-role/secret key (never expose in `NEXT_PUBLIC_*`) |
+| `AI_PROVIDER` | Optional | `"gemini"` or `"openai"` |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | Optional | API key for live AI rubric evaluation |
+| `NEXT_PUBLIC_ENABLE_DEMO_AUTH` | Optional | `"true"` to show quick demo role cards in production |
+| `PHOENIX_ADMIN_INVITE_CODE` | Optional | Invite code required to register new Admin accounts |
+| `ALLOW_DEMO_RESET` | Optional | `"true"` to permit Admin demo-data reset in production |
 
-## Persistence and security scope
+---
 
-- Browser `localStorage` is the primary client-side store for the demonstration.
-- Mutations also POST a JSON snapshot to `/api/phoenix`. On Vercel, the current route writes under `/tmp`; that storage is ephemeral and is **not** a durable database or reliable multi-user persistence layer.
-- Demo authentication and client-side route guards are for evaluation and walkthroughs, not production identity security.
-- Candidate filtering demonstrates age/consent rules, but the current prototype does not provide a production identity, authorization, audit, or data-governance system.
-- Do not upload real student records, private counselling notes, identity documents, or sensitive child data.
+## Supabase PostgreSQL Setup
 
-## Run locally
+Migrations in `supabase/migrations/`:
+1. `20261204000000_phoenix_schema.sql` — `phoenix_state` server persistence table + RLS.
+2. `20261204010000_phoenix_relational_schema.sql` — 27 normalized tables (`institutions`, `users`, `user_roles`, `student_profiles`, `teacher_profiles`, `parent_profiles`, `counsellor_profiles`, `institution_profiles`, `recruiter_profiles`, `projects`, `project_assignments`, `project_submissions`, `ai_evaluations`, `teacher_reviews`, `verified_skills`, `student_portfolios`, `certificates`, `career_recommendations`, `mentorship_requests`, `job_postings`, `job_applications`, `interviews`, `notifications`, `consent_records`, `audit_logs`, `revoked_sessions`) with RLS forced on every table and child-safety `CHECK` constraints.
+3. `20261204020000_phoenix_fk_indexes_and_policies.sql` — Covering foreign-key indexes and restrictive client access policies.
 
-Requirements: Node.js and npm.
+---
+
+## Run Locally & Test
 
 ```bash
-git clone https://github.com/gauravagarwa1/PROJECT-PHOENIX.git
-cd PROJECT-PHOENIX
+# 1. Install dependencies
 npm ci
-npm run dev
-```
 
-Open [http://localhost:3000](http://localhost:3000).
+# 2. Configure environment
+cp .env.example .env.local
+# Edit .env.local with your PHOENIX_AUTH_SECRET and Supabase keys
 
-Production build:
-
-```bash
-npm run build
-npm run start
-```
-
-Run the automated test suite:
-
-```bash
+# 3. Run automated tests, typecheck, lint, and build
 npm test
+npx tsc --noEmit
+npm run lint
+npm run build
+
+# 4. Start development or production server
+npm run dev
+# or: npm run start
 ```
 
-The tests cover seeded data, deterministic evaluation, student submission and teacher approval, consent/eligibility filtering, JSON import/export, and localStorage recovery.
+---
 
-## Deployment
+## Vercel Deployment
 
-The repository is configured as a Next.js app and can be imported into Vercel. The demo build does not require a third-party AI API key. Review the persistence and authentication limitations above before using it with anything beyond sample data.
+1. Connect `gauravagarwa1/PROJECT-PHOENIX` in Vercel (or deploy via `npx vercel --prod`).
+2. Add the environment variables from `.env.example` (especially `PHOENIX_AUTH_SECRET`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, and optional AI keys).
+3. Disable Vercel Deployment Protection if external evaluators should access the live site without signing into Vercel.
+
+---
 
 ## Browser screenshots
 
-These screenshots were captured from the running Next.js application using Chromium/Playwright after the automated test suite and production build completed. The student portal capture uses the seeded demonstration persona and sample records.
+These screenshots were captured from the running Next.js application using Chromium/Playwright.
 
 **Landing page**
 
