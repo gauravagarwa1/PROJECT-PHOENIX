@@ -8,31 +8,41 @@ export interface PersistenceAdapter {
 }
 
 /**
- * Optional Supabase / PostgreSQL adapter scaffold.
- * Not required for the competition demonstration; the app defaults to LocalStorageAdapter
- * when NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY are absent.
+ * Server-backed Supabase / PostgreSQL persistence adapter metadata.
+ * Server routes automatically switch to `@supabase/supabase-js` in `src/lib/supabaseAdmin.ts`
+ * when `SUPABASE_URL` (or `NEXT_PUBLIC_SUPABASE_URL`) and `SUPABASE_SECRET_KEY`
+ * (or `SUPABASE_SERVICE_ROLE_KEY`) are configured.
  */
 export class SupabasePersistenceAdapter implements PersistenceAdapter {
   readonly mode = "supabase" as const;
 
   static isConfigured(): boolean {
     return Boolean(
-      process.env.NEXT_PUBLIC_SUPABASE_URL &&
-        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
+      (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL) &&
+        (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)
     );
   }
 
   async load(): Promise<PhoenixDatabase | null> {
-    // Future integration point: fetch serialized workspace snapshot or normalized tables via Supabase client.
-    return null;
+    const res = await fetch("/api/phoenix", { cache: "no-store" });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { ok?: boolean; db?: PhoenixDatabase };
+    return data.ok && data.db ? data.db : null;
   }
 
   async save(db: PhoenixDatabase): Promise<void> {
-    // Future integration point: upsert tables (`students`, `projects`, `student_projects`, etc.).
-    void db;
+    await fetch("/api/phoenix", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ db }),
+    });
   }
 
   async clear(): Promise<void> {
-    // Future integration point.
+    await fetch("/api/phoenix", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reset" }),
+    });
   }
 }

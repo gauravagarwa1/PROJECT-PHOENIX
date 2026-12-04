@@ -2,6 +2,7 @@ import fs from "fs/promises";
 import path from "path";
 import { createSeedDatabase } from "@/data/seedDatabase";
 import { PhoenixDatabase } from "@/types/phoenix";
+import { getSupabaseAdminClient } from "./supabaseAdmin";
 
 const DATA_DIR = path.join(process.env.VERCEL ? "/tmp" : process.cwd(), ".phoenix-data");
 const DB_FILE = path.join(DATA_DIR, "db.json");
@@ -47,30 +48,22 @@ export async function readServerDb(): Promise<PhoenixDatabase> {
     return globalStore.__phoenixDbCache;
   }
 
-  // Optional Supabase REST read if configured
-  const supaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (supaUrl && supaKey) {
+  const supabase = getSupabaseAdminClient();
+  if (supabase) {
     try {
-      const res = await fetch(
-        `${supaUrl}/rest/v1/phoenix_state?id=eq.main&select=payload`,
-        {
-          headers: {
-            apikey: supaKey,
-            Authorization: `Bearer ${supaKey}`,
-          },
-          cache: "no-store",
-        }
-      );
-      if (res.ok) {
-        const rows = (await res.json()) as { payload?: PhoenixDatabase }[];
-        if (rows[0]?.payload?.students) {
-          globalStore.__phoenixDbCache = rows[0].payload;
-          return rows[0].payload;
-        }
+      const { data, error } = await supabase
+        .from("phoenix_state")
+        .select("payload")
+        .eq("id", "main")
+        .maybeSingle();
+
+      if (!error && data?.payload && Array.isArray((data.payload as PhoenixDatabase).students)) {
+        const dbPayload = data.payload as PhoenixDatabase;
+        globalStore.__phoenixDbCache = dbPayload;
+        return dbPayload;
       }
     } catch {
-      // Fall back to local disk store cleanly
+      // Fall back cleanly to disk/seed if Supabase table isn't initialized yet
     }
   }
 
@@ -117,20 +110,14 @@ export async function writeServerDb(db: PhoenixDatabase): Promise<PhoenixDatabas
     // Graceful no-op if read-only
   }
 
-  // Optional Supabase REST sync if configured
-  const supaUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const supaKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (supaUrl && supaKey) {
+  const supabase = getSupabaseAdminClient();
+  if (supabase) {
     try {
-      await fetch(`${supaUrl}/rest/v1/phoenix_state`, {
-        method: "POST",
-        headers: {
-          apikey: supaKey,
-          Authorization: `Bearer ${supaKey}`,
-          "Content-Type": "application/json",
-          Prefer: "resolution=merge-duplicates",
-        },
-        body: JSON.stringify({ id: "main", payload: nextDb }),
+      await supabase.from("phoenix_state").upsert({
+        id: "main",
+        revision: nextDb.revision,
+        payload: nextDb,
+        updated_at: nextDb.updatedAt,
       });
     } catch {
       // Keep local server cache intact
