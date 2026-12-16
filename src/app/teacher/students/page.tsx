@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { Search, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { StudentProfile } from "@/types/phoenix";
@@ -12,11 +12,15 @@ import { StudentProfile } from "@/types/phoenix";
 export default function TeacherStudentsPage() {
   const { db } = usePhoenix();
   const [search, setSearch] = useState("");
+  const [stageFilter, setStageFilter] = useState("all");
   const [inspectStudent, setInspectStudent] = useState<StudentProfile | null>(null);
 
-  const filtered = db.students.filter((s) =>
-    `${s.name} ${s.classOrYear} ${s.institution}`.toLowerCase().includes(search.toLowerCase())
-  );
+  const filtered = db.students.filter((s) => {
+    if (stageFilter !== "all" && s.stageId !== stageFilter) return false;
+    return `${s.name} ${s.email} ${s.classOrYear} ${s.institution}`
+      .toLowerCase()
+      .includes(search.toLowerCase());
+  });
 
   return (
     <PortalShell role="teacher">
@@ -26,17 +30,52 @@ export default function TeacherStudentsPage() {
         description="Inspect project completion, emerging interests, and skill verification across your students."
       />
 
-      <div className="relative max-w-md">
-        <Search className="h-4 w-4 text-navy-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-        <input
-          type="text"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="Search students by name or class..."
-          className="w-full rounded-xl border border-phoenix-200 bg-white pl-10 pr-4 py-2.5 text-xs font-medium text-navy"
-        />
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[240px] max-w-md">
+          <Search className="h-4 w-4 text-navy-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search students by name, email, or class..."
+            className="w-full rounded-xl border border-phoenix-200 bg-white pl-10 pr-4 py-2.5 text-xs font-medium text-navy"
+          />
+        </div>
+        <select
+          aria-label="Filter students by academic stage"
+          value={stageFilter}
+          onChange={(e) => setStageFilter(e.target.value)}
+          className="rounded-xl border border-phoenix-200 bg-white px-3 py-2.5 text-xs font-semibold text-navy"
+        >
+          <option value="all">All Stages</option>
+          <option value="stage_1_6_8">Stage 1 (Class 6–8)</option>
+          <option value="stage_2_9_10">Stage 2 (Class 9–10)</option>
+          <option value="stage_3_11_12">Stage 3 (Class 11–12)</option>
+          <option value="stage_4_graduation">Stage 4 (Graduation)</option>
+          <option value="stage_5_career_prep">Stage 5 (Career Prep)</option>
+          <option value="stage_6_employment">Stage 6 (Employment)</option>
+        </select>
+        {(search !== "" || stageFilter !== "all") && (
+          <button
+            type="button"
+            onClick={() => {
+              setSearch("");
+              setStageFilter("all");
+            }}
+            className="rounded-xl border border-phoenix-200 bg-phoenix-50 px-3 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-100"
+          >
+            Reset ({filtered.length}/{db.students.length})
+          </button>
+        )}
       </div>
 
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={<Search className="h-6 w-6" />}
+          title="No matching students"
+          description="Try clearing the search query or selecting another Academic Stage."
+        />
+      ) : (
       <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
         {filtered.map((st) => (
           <HoverLiftCard key={st.id} className="p-5 space-y-4">
@@ -79,6 +118,7 @@ export default function TeacherStudentsPage() {
           </HoverLiftCard>
         ))}
       </div>
+      )}
 
       <ModalShell
         open={Boolean(inspectStudent)}
