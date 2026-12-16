@@ -2,9 +2,9 @@
 
 import React from "react";
 import Link from "next/link";
-import { Award, CheckCircle2, Compass, Lock, MessageSquareHeart, Target, TrendingUp } from "lucide-react";
+import { Award, CheckCircle2, Compass, Lock, MessageSquareHeart, Target, TrendingUp, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { MetricCard, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { EmptyState, MetricCard, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, StaggerGrid, StaggerItem } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveParent } from "@/lib/studentHelpers";
@@ -12,7 +12,20 @@ import { getActiveParent } from "@/lib/studentHelpers";
 export default function ParentOverviewPage() {
   const { db, session } = usePhoenix();
   const parent = getActiveParent(db, session);
-  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
+  const child = parent
+    ? db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0]
+    : db.students[0];
+  if (!parent || !child) {
+    return (
+      <PortalShell role="parent">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="No linked learner profile"
+          description="Your linked child profile will appear here once active."
+        />
+      </PortalShell>
+    );
+  }
   const childProjects = db.studentProjects.filter((sp) => sp.studentId === child.id);
   const approved = childProjects.filter((sp) => sp.status === "approved");
 

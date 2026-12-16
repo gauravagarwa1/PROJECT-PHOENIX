@@ -18,8 +18,8 @@ export default function CounsellorOverviewPage() {
   return (
     <PortalShell role="counsellor">
       <PageHeader
-        badge={`${counsellor.specialization}`}
-        title={`Counsellor Workspace · ${counsellor.name}`}
+        badge={`${counsellor?.specialization ?? "Career & Academic Guidance"}`}
+        title={`Counsellor Workspace · ${counsellor?.name ?? session?.name ?? "Counsellor"}`}
         description="Support students with evidence-based stream and career guidance—using verified project and skill data without ever auto-deciding their future."
         actions={
           <Link

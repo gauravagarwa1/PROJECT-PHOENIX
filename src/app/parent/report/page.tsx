@@ -3,7 +3,7 @@
 import React from "react";
 import { CheckCircle2, Printer, Sparkles } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveParent } from "@/lib/studentHelpers";
@@ -12,7 +12,20 @@ import { computeCareerRecommendations } from "@/services/recommendationService";
 export default function ParentAnnualReportPage() {
   const { db, session } = usePhoenix();
   const parent = getActiveParent(db, session);
-  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
+  const child = parent
+    ? db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0]
+    : db.students[0];
+  if (!parent || !child) {
+    return (
+      <PortalShell role="parent">
+        <EmptyState
+          icon={<Sparkles className="h-6 w-6" />}
+          title="No linked learner profile"
+          description="Annual development reports will appear once your child profile is active."
+        />
+      </PortalShell>
+    );
+  }
 
   const approved = db.studentProjects.filter(
     (sp) => sp.studentId === child.id && sp.status === "approved"

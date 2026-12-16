@@ -21,7 +21,7 @@ export default function CounsellorMeetingsPage() {
     e.preventDefault();
     scheduleGuidanceMeeting({
       studentId,
-      counsellorId: counsellor.id,
+      counsellorId: counsellor?.id ?? session?.linkedProfileId ?? "cou-kavita",
       title,
       scheduledDate: `${scheduledDate}T11:00:00.000Z`,
       focusArea,

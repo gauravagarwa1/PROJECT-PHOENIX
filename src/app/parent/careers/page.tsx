@@ -3,7 +3,7 @@
 import React from "react";
 import { Compass } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveParent } from "@/lib/studentHelpers";
@@ -12,7 +12,20 @@ import { computeCareerRecommendations, computeStreamEvidence } from "@/services/
 export default function ParentCareersPage() {
   const { db, session } = usePhoenix();
   const parent = getActiveParent(db, session);
-  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
+  const child = parent
+    ? db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0]
+    : db.students[0];
+  if (!parent || !child) {
+    return (
+      <PortalShell role="parent">
+        <EmptyState
+          icon={<Compass className="h-6 w-6" />}
+          title="No linked learner profile"
+          description="Career exploration insights will appear once your child profile is active."
+        />
+      </PortalShell>
+    );
+  }
   const careers = computeCareerRecommendations(child, db.careers).slice(0, 4);
   const streams = computeStreamEvidence(child, db.studentProjects);
 

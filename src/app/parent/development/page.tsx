@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
+import { TrendingUp } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveParent } from "@/lib/studentHelpers";
@@ -11,7 +12,20 @@ import { ACADEMIC_STAGES } from "@/data/seedCatalog";
 export default function ParentDevelopmentPage() {
   const { db, session } = usePhoenix();
   const parent = getActiveParent(db, session);
-  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
+  const child = parent
+    ? db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0]
+    : db.students[0];
+  if (!parent || !child) {
+    return (
+      <PortalShell role="parent">
+        <EmptyState
+          icon={<TrendingUp className="h-6 w-6" />}
+          title="No linked learner profile"
+          description="Child development milestones will appear once your child profile is active."
+        />
+      </PortalShell>
+    );
+  }
 
   return (
     <PortalShell role="parent">

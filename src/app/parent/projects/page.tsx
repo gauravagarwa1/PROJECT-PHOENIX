@@ -1,8 +1,9 @@
 "use client";
 
 import React from "react";
+import { FolderKanban } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveParent } from "@/lib/studentHelpers";
@@ -10,7 +11,20 @@ import { getActiveParent } from "@/lib/studentHelpers";
 export default function ParentProjectsPage() {
   const { db, session } = usePhoenix();
   const parent = getActiveParent(db, session);
-  const child = db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0];
+  const child = parent
+    ? db.students.find((s) => s.id === parent.childStudentId) ?? db.students[0]
+    : db.students[0];
+  if (!parent || !child) {
+    return (
+      <PortalShell role="parent">
+        <EmptyState
+          icon={<FolderKanban className="h-6 w-6" />}
+          title="No linked learner profile"
+          description="Project progress will appear once your child profile is active."
+        />
+      </PortalShell>
+    );
+  }
   const items = db.studentProjects.filter((sp) => sp.studentId === child.id);
 
   return (

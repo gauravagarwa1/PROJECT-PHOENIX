@@ -28,8 +28,8 @@ export default function TeacherOverviewPage() {
   return (
     <PortalShell role="teacher">
       <PageHeader
-        badge={`${teacher.department} · ${teacher.institution}`}
-        title={`Teacher Hub · ${teacher.name}`}
+        badge={`${teacher?.department ?? "Faculty"} · ${teacher?.institution ?? "Project Phoenix"}`}
+        title={`Teacher Hub · ${teacher?.name ?? session?.name ?? "Faculty Mentor"}`}
         description="Review AI-assisted evaluations, finalize marks, assign real-world projects, and track student growth."
         actions={
           <div className="flex gap-2">

@@ -20,9 +20,11 @@ import {
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
+  getPersistenceMode,
   readServerDb,
   writeServerDb,
 } from "@/lib/serverDb";
+import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { UserRole } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
@@ -118,7 +120,27 @@ export async function POST(req: NextRequest) {
         targetType: "account",
         targetId: demoAcc.id,
       });
-      const saved = await writeServerDb(audited);
+
+      // Avoid rewriting the full 200KB phoenix_state blob during read-only demo role switches
+      let saved = audited;
+      if (getPersistenceMode() === "supabase-postgres") {
+        const supabase = getSupabaseAdminClient();
+        const latestAudit = audited.auditLogs?.[0];
+        if (supabase && latestAudit) {
+          void supabase.from("audit_logs").upsert({
+            id: latestAudit.id,
+            actor_user_id: latestAudit.actorUserId,
+            actor_role: latestAudit.actorRole,
+            action: latestAudit.action,
+            target_type: latestAudit.targetType,
+            target_id: latestAudit.targetId ?? null,
+            metadata: latestAudit.metadata ?? {},
+            created_at: latestAudit.createdAt,
+          });
+        }
+      } else {
+        saved = await writeServerDb(audited);
+      }
 
       const res = NextResponse.json({
         ok: true,

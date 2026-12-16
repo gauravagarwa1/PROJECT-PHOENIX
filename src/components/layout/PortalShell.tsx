@@ -161,6 +161,7 @@ export function PortalShell({
 
   const handleSwitchRole = async (targetRole: UserRole) => {
     setSwitchingRole(true);
+    router.prefetch(`/${targetRole}`);
     try {
       const nextSession = await quickLoginRole(targetRole);
       if (nextSession) {
@@ -173,12 +174,12 @@ export function PortalShell({
     }
   };
 
-  if (!isHydrated) {
+  if (!isHydrated || switchingRole) {
     return (
       <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
         <div className="rounded-2xl border border-phoenix-200 bg-white px-6 py-4 shadow-card flex items-center gap-3 text-xs font-semibold text-navy">
           <span className="h-2.5 w-2.5 rounded-full bg-phoenix-600 animate-ping" />
-          <span>Loading Project Phoenix Portal...</span>
+          <span>{switchingRole ? "Switching Demo Portal..." : "Loading Project Phoenix Portal..."}</span>
         </div>
       </div>
     );

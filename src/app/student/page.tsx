@@ -37,15 +37,26 @@ import { computeCareerRecommendations } from "@/services/recommendationService";
 export default function StudentOverviewPage() {
   const { db, session } = usePhoenix();
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() =>
-    getActiveStudent(db, session).id
+    getActiveStudent(db, session)?.id ?? ""
   );
 
   useEffect(() => {
-    setSelectedStudentId(getActiveStudent(db, session).id);
+    const active = getActiveStudent(db, session);
+    if (active) setSelectedStudentId(active.id);
   }, [db, session]);
 
   const student =
     db.students.find((s) => s.id === selectedStudentId) ?? db.students[0];
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <div className="rounded-2xl border border-phoenix-100 bg-white p-8 text-center text-sm text-navy-600">
+          No learner profile is currently active.
+        </div>
+      </PortalShell>
+    );
+  }
 
   const myProgress = db.studentProjects.filter((sp) => sp.studentId === student.id);
   const completedCount = Math.max(
