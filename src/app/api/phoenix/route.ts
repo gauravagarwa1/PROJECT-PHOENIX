@@ -313,6 +313,15 @@ export async function GET(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     revision: db.revision ?? 1,
+    session: {
+      accountId: actor.accountId,
+      role: actor.role,
+      email: actor.email,
+      name: actor.name,
+      linkedProfileId: actor.linkedProfileId,
+      isDemo: Boolean(actor.isDemo),
+      loggedInAt: new Date(actor.iat * 1000).toISOString(),
+    },
     db: scopeDatabaseForActor(db, actor),
   });
 }

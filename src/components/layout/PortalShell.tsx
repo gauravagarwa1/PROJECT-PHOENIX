@@ -139,6 +139,7 @@ export function PortalShell({
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
+  const [switchingRole, setSwitchingRole] = useState(false);
 
   const activeAccount =
     (session?.role === role
@@ -159,13 +160,31 @@ export function PortalShell({
   const navItems = ROLE_NAVS[role];
 
   const handleSwitchRole = async (targetRole: UserRole) => {
-    const nextSession = await quickLoginRole(targetRole);
-    if (nextSession) {
-      router.push(`/${targetRole}`);
+    setSwitchingRole(true);
+    try {
+      const nextSession = await quickLoginRole(targetRole);
+      if (nextSession) {
+        router.push(`/${targetRole}`);
+        return;
+      }
+      setSwitchingRole(false);
+    } catch {
+      setSwitchingRole(false);
     }
   };
 
-  if (isHydrated && !session) {
+  if (!isHydrated) {
+    return (
+      <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
+        <div className="rounded-2xl border border-phoenix-200 bg-white px-6 py-4 shadow-card flex items-center gap-3 text-xs font-semibold text-navy">
+          <span className="h-2.5 w-2.5 rounded-full bg-phoenix-600 animate-ping" />
+          <span>Loading Project Phoenix Portal...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (!session) {
     return (
       <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-3xl border border-phoenix-200 bg-white p-8 shadow-card text-center space-y-4">
@@ -189,7 +208,7 @@ export function PortalShell({
     );
   }
 
-  if (isHydrated && session && session.role !== role) {
+  if (session && session.role !== role && !switchingRole) {
     return (
       <div className="min-h-screen bg-lavender-50 flex items-center justify-center p-6">
         <div className="max-w-md w-full rounded-3xl border border-rose-200 bg-white p-8 shadow-card text-center space-y-4">
@@ -370,8 +389,9 @@ export function PortalShell({
                 <select
                   id="quick-role-switch"
                   value={role}
+                  disabled={switchingRole}
                   onChange={(e) => handleSwitchRole(e.target.value as UserRole)}
-                  className="rounded-lg border border-phoenix-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                  className="rounded-lg border border-phoenix-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500 disabled:opacity-60"
                 >
                   <option value="student">Student (Aarav)</option>
                   <option value="teacher">Teacher (Meera)</option>

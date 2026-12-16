@@ -1,6 +1,7 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { createSeedDatabase } from "@/data/seedDatabase";
 import { DemoSession, PhoenixRepository } from "@/services/phoenixRepository";
 import {
   AcademicStageId,
@@ -134,7 +135,8 @@ interface PhoenixContextValue {
 const PhoenixContext = createContext<PhoenixContextValue | null>(null);
 
 export function PhoenixProvider({ children }: { children: React.ReactNode }) {
-  const [db, setDb] = useState<PhoenixDatabase>(() => PhoenixRepository.loadDatabase());
+  // Always start with deterministic seed shape so SSR and client initial render never hit React #418 hydration errors
+  const [db, setDb] = useState<PhoenixDatabase>(() => createSeedDatabase());
   const [session, setSession] = useState<DemoSession | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"live" | "syncing" | "local">("syncing");
@@ -220,8 +222,8 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
 
     const bootstrap = async () => {
       try {
-        const [meRes, healthRes] = await Promise.all([
-          fetch("/api/auth/me", { cache: "no-store" }),
+        const [phoenixRes, healthRes] = await Promise.all([
+          fetch("/api/phoenix", { cache: "no-store" }),
           fetch("/api/health", { cache: "no-store" }),
         ]);
 
@@ -236,20 +238,29 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
           if (h.aiEngineMode) setAiEngineMode(h.aiEngineMode);
         }
 
-        if (meRes.ok) {
-          const meData = (await meRes.json()) as {
-            authenticated?: boolean;
+        if (phoenixRes.ok) {
+          const data = (await phoenixRes.json()) as {
+            ok?: boolean;
+            revision?: number;
             session?: DemoSession | null;
+            db?: PhoenixDatabase;
           };
-          if (meData.authenticated && meData.session) {
-            PhoenixRepository.saveSessionDirect(meData.session);
-            setSession(meData.session);
-            await refreshFromServer();
+          if (data.ok && data.session && data.db) {
+            lastRevisionRef.current = data.revision ?? data.db.revision ?? 1;
+            PhoenixRepository.saveSessionDirect(data.session);
+            PhoenixRepository.saveDatabase(data.db);
+            setSession(data.session);
+            setDb(data.db);
+            setSyncStatus("live");
           } else {
             PhoenixRepository.clearSession();
             setSession(null);
             setSyncStatus("local");
           }
+        } else {
+          PhoenixRepository.clearSession();
+          setSession(null);
+          setSyncStatus("local");
         }
       } catch {
         setSyncStatus("local");
@@ -262,7 +273,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
     };
-  }, [refreshFromServer]);
+  }, []);
 
   // Open SSE real-time stream ONLY when authenticated
   useEffect(() => {
