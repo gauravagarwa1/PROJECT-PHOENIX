@@ -159,8 +159,10 @@ export function PortalShell({
   const navItems = ROLE_NAVS[role];
 
   const handleSwitchRole = async (targetRole: UserRole) => {
-    await quickLoginRole(targetRole);
-    router.push(`/${targetRole}`);
+    const nextSession = await quickLoginRole(targetRole);
+    if (nextSession) {
+      router.push(`/${targetRole}`);
+    }
   };
 
   if (isHydrated && !session) {
@@ -358,24 +360,27 @@ export function PortalShell({
 
           <div className="flex items-center gap-2.5">
             {session?.isDemo && (
-              <>
-                <label className="sr-only" htmlFor="quick-role-switch">
-                  Switch Demo Role
+              <div className="flex items-center gap-1.5 rounded-xl border border-phoenix-200 bg-phoenix-50/70 px-2.5 py-1">
+                <label
+                  htmlFor="quick-role-switch"
+                  className="hidden md:inline text-[11px] font-bold text-phoenix-700 whitespace-nowrap"
+                >
+                  Demo View:
                 </label>
                 <select
                   id="quick-role-switch"
                   value={role}
                   onChange={(e) => handleSwitchRole(e.target.value as UserRole)}
-                  className="rounded-xl border border-phoenix-200 bg-white px-3 py-1.5 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                  className="rounded-lg border border-phoenix-200 bg-white px-2.5 py-1 text-xs font-semibold text-navy-800 focus:outline-none focus:ring-2 focus:ring-phoenix-500"
                 >
-                  <option value="student">Demo: Student (Aarav)</option>
-                  <option value="teacher">Demo: Teacher (Meera)</option>
-                  <option value="parent">Demo: Parent (Rajesh)</option>
-                  <option value="counsellor">Demo: Counsellor (Kavita)</option>
-                  <option value="admin">Demo: Institution Admin</option>
-                  <option value="recruiter">Demo: Recruiter (NovaPay)</option>
+                  <option value="student">Student (Aarav)</option>
+                  <option value="teacher">Teacher (Meera)</option>
+                  <option value="parent">Parent (Rajesh)</option>
+                  <option value="counsellor">Counsellor (Kavita)</option>
+                  <option value="recruiter">Company / Recruiter (NovaPay)</option>
+                  <option value="admin">Institution Admin (Vikram)</option>
                 </select>
-              </>
+              </div>
             )}
 
             {/* Notification Center Button */}

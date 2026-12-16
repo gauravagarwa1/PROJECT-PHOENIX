@@ -7,7 +7,11 @@ import {
   signSessionToken,
   verifyPassword,
 } from "@/lib/auth";
-import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
+import {
+  appendAuditLog,
+  requireAuthenticatedActor,
+  scopeDatabaseForActor,
+} from "@/lib/authorization";
 import {
   checkLoginRateLimit,
   clearFailedLogins,
@@ -67,7 +71,12 @@ export async function POST(req: NextRequest) {
 
     if ("quickDemoRole" in parsed.data) {
       const targetRole = parsed.data.quickDemoRole;
+      let callerIsDemoSession = false;
       if (!isDemoAuthEnabled()) {
+        const callerAuth = await requireAuthenticatedActor(req);
+        callerIsDemoSession = Boolean(callerAuth.ok && callerAuth.ctx.actor.isDemo);
+      }
+      if (!isDemoAuthEnabled() && !callerIsDemoSession) {
         return NextResponse.json(
           {
             ok: false,

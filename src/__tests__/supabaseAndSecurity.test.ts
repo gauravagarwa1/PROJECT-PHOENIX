@@ -17,6 +17,7 @@ import {
 } from "@/lib/supabaseAdmin";
 import { GET as healthGet } from "@/app/api/health/route";
 import { GET as phoenixGet, POST as phoenixPost } from "@/app/api/phoenix/route";
+import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { GET as candidatesGet } from "@/app/api/candidates/route";
 import { POST as evaluatePost } from "@/app/api/evaluate/route";
@@ -573,5 +574,64 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
       makeRequest("http://localhost/api/phoenix", { token: tokens.student })
     );
     expect(reusedAfterLogout.status).toBe(401);
+  });
+
+  it("allows quickDemoRole switching only for active isDemo sessions, blocking non-demo users when disabled", async () => {
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
+    process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH = "false";
+    delete process.env.SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
+    process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE = "true";
+
+    // Unauthenticated quickDemoRole blocked with 403
+    const unauthSwitch = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { quickDemoRole: "teacher" },
+      })
+    );
+    expect(unauthSwitch.status).toBe(403);
+
+    // Non-demo student session blocked from role switching (403)
+    const nonDemoToken = signSessionToken({
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+      isDemo: false,
+    });
+    const nonDemoSwitch = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        token: nonDemoToken,
+        body: { quickDemoRole: "admin" },
+      })
+    );
+    expect(nonDemoSwitch.status).toBe(403);
+
+    // Valid isDemo session can switch across demo showcase roles
+    const demoToken = signSessionToken({
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+      isDemo: true,
+    });
+    const demoSwitch = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        token: demoToken,
+        body: { quickDemoRole: "recruiter" },
+      })
+    );
+    expect(demoSwitch.status).toBe(200);
+    const json = (await demoSwitch.json()) as { ok: boolean; session: { role: string; isDemo: boolean } };
+    expect(json.ok).toBe(true);
+    expect(json.session.role).toBe("recruiter");
+    expect(json.session.isDemo).toBe(true);
   });
 });
