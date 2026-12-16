@@ -3,8 +3,6 @@ import "./globals.css";
 import { PhoenixProvider } from "@/context/PhoenixContext";
 import { MotionConfig } from "framer-motion";
 
-export const dynamic = "force-dynamic";
-
 export const metadata: Metadata = {
   title: "PROJECT PHOENIX — Discover. Develop. Demonstrate. Become.",
   description:

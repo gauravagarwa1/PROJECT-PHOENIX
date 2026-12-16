@@ -47,7 +47,7 @@ export default function AdminProjectsPage() {
         { id: "m2", title: "Build & Validate", description: "Test deliverable." },
       ],
       submissionRequirements: ["Summary report", "Artifact link"],
-      rubric: db.projects[0].rubric,
+      rubric: db.projects[0]?.rubric ?? [],
       defaultDeadlineDays: 14,
     });
     setTitle("");

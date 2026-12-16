@@ -10,15 +10,28 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 
 export default function CounsellorAssessmentsPage() {
   const { db } = usePhoenix();
-  const [studentId, setStudentId] = useState(db.students[0].id);
+  const [studentId, setStudentId] = useState(db.students[0]?.id ?? "");
   const student = db.students.find((s) => s.id === studentId) ?? db.students[0];
+
+  if (!student) {
+    return (
+      <PortalShell role="counsellor">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="No assigned students yet"
+          description="Student interest and skill assessments will appear once learners are assigned to your caseload."
+        />
+      </PortalShell>
+    );
+  }
 
   const skillData = student.skills.slice(0, 6).map((s) => ({ name: s.name, score: s.level }));
   const interestData = student.interests.map((i) => ({ name: i.domain, score: i.score }));

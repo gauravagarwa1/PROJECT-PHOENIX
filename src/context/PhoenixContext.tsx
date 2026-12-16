@@ -292,8 +292,13 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     }
 
     const pollInterval = setInterval(() => {
-      if (active) void refreshFromServer();
-    }, 10000);
+      if (
+        active &&
+        (typeof document === "undefined" || document.visibilityState === "visible")
+      ) {
+        void refreshFromServer();
+      }
+    }, 30000);
 
     return () => {
       active = false;

@@ -15,6 +15,22 @@ export async function GET(req: NextRequest) {
 
   let cleanup: (() => void) | null = null;
   let keepalive: ReturnType<typeof setInterval> | null = null;
+  let maxLifetimeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopTimers = () => {
+    if (cleanup) {
+      cleanup();
+      cleanup = null;
+    }
+    if (keepalive) {
+      clearInterval(keepalive);
+      keepalive = null;
+    }
+    if (maxLifetimeTimer) {
+      clearTimeout(maxLifetimeTimer);
+      maxLifetimeTimer = null;
+    }
+  };
 
   const stream = new ReadableStream({
     start(controller) {
@@ -41,13 +57,22 @@ export async function GET(req: NextRequest) {
         try {
           controller.enqueue(encoder.encode(": keepalive\n\n"));
         } catch {
-          if (keepalive) clearInterval(keepalive);
+          stopTimers();
         }
       }, 20000);
+
+      // Close cleanly before Vercel's 300s function limit so EventSource reconnects without timeout errors
+      maxLifetimeTimer = setTimeout(() => {
+        stopTimers();
+        try {
+          controller.close();
+        } catch {
+          // Already closed
+        }
+      }, 240_000);
     },
     cancel() {
-      if (cleanup) cleanup();
-      if (keepalive) clearInterval(keepalive);
+      stopTimers();
     },
   });
 

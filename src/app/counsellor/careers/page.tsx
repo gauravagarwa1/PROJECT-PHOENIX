@@ -1,16 +1,30 @@
 "use client";
 
 import React, { useState } from "react";
+import { Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { computeCareerRecommendations } from "@/services/recommendationService";
 
 export default function CounsellorCareersPage() {
   const { db } = usePhoenix();
-  const [studentId, setStudentId] = useState("stu-aarav");
+  const [studentId, setStudentId] = useState(db.students[0]?.id ?? "stu-aarav");
   const student = db.students.find((s) => s.id === studentId) ?? db.students[0];
+
+  if (!student) {
+    return (
+      <PortalShell role="counsellor">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="No assigned students yet"
+          description="Career pathway mapping will appear once learners are assigned to your counselling caseload."
+        />
+      </PortalShell>
+    );
+  }
+
   const recs = computeCareerRecommendations(student, db.careers);
 
   return (

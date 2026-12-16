@@ -1,17 +1,29 @@
 "use client";
 
 import React, { useState } from "react";
-import { Lock } from "lucide-react";
+import { Lock, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 
 export default function CounsellorStudentsPage() {
   const { db, updateStudentProfile } = usePhoenix();
-  const [selectedId, setSelectedId] = useState(db.students[0].id);
+  const [selectedId, setSelectedId] = useState(db.students[0]?.id ?? "");
   const student = db.students.find((s) => s.id === selectedId) ?? db.students[0];
-  const [noteDraft, setNoteDraft] = useState(student.privateCounsellorNotes ?? "");
+  const [noteDraft, setNoteDraft] = useState(student?.privateCounsellorNotes ?? "");
+
+  if (!student) {
+    return (
+      <PortalShell role="counsellor">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="No assigned students yet"
+          description="Learners assigned to your counselling profile will appear here."
+        />
+      </PortalShell>
+    );
+  }
 
   const handleSelect = (id: string) => {
     setSelectedId(id);

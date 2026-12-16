@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useState } from "react";
-import { ShieldCheck } from "lucide-react";
+import { ShieldCheck, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { computeStreamEvidence } from "@/services/recommendationService";
@@ -11,8 +11,21 @@ import { STREAM_EXPLORATION_GUIDES } from "@/data/seedCatalog";
 
 export default function CounsellorStreamsPage() {
   const { db } = usePhoenix();
-  const [studentId, setStudentId] = useState("stu-aarav");
+  const [studentId, setStudentId] = useState(db.students[0]?.id ?? "stu-aarav");
   const student = db.students.find((s) => s.id === studentId) ?? db.students[0];
+
+  if (!student) {
+    return (
+      <PortalShell role="counsellor">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="No assigned students yet"
+          description="Stream exploration evidence will appear once learners are assigned to your caseload."
+        />
+      </PortalShell>
+    );
+  }
+
   const evidence = computeStreamEvidence(student, db.studentProjects);
 
   return (

@@ -491,9 +491,9 @@ export function PortalShell({
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
           <motion.div
             key={pathname}
-            initial={reduce ? { opacity: 1 } : { opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.25 }}
+            initial={reduce ? { opacity: 1 } : { opacity: 0.92 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.1 }}
             className="space-y-6"
           >
             {children}
