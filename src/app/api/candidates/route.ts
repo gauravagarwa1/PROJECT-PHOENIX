@@ -4,7 +4,11 @@ import {
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
-import { writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  writeServerDb,
+} from "@/lib/serverDb";
 import { getEligibleRecruiterCandidates } from "@/services/recommendationService";
 
 export const dynamic = "force-dynamic";
@@ -34,14 +38,27 @@ export async function GET(req: NextRequest) {
     }
   );
 
-  const audited = appendAuditLog(db, {
-    actorUserId: actor.accountId,
-    actorRole: actor.role,
-    action: "RECRUITER_CANDIDATE_DISCOVERY",
-    targetType: "candidate_pool",
-    metadata: { returnedCount: eligible.length },
-  });
-  await writeServerDb(audited);
+  try {
+    const audited = appendAuditLog(db, {
+      actorUserId: actor.accountId,
+      actorRole: actor.role,
+      action: "RECRUITER_CANDIDATE_DISCOVERY",
+      targetType: "candidate_pool",
+      metadata: { returnedCount: eligible.length },
+    });
+    await writeServerDb(audited);
+  } catch (err) {
+    if (
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
+    }
+    return NextResponse.json(
+      { ok: false, error: "Unable to record discovery audit event." },
+      { status: 500 }
+    );
+  }
 
   return NextResponse.json({
     ok: true,

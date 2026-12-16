@@ -8,18 +8,16 @@ export interface PersistenceAdapter {
 }
 
 /**
- * Server-backed Supabase / PostgreSQL persistence adapter metadata.
- * Server routes automatically switch to `@supabase/supabase-js` in `src/lib/supabaseAdmin.ts`
- * when `SUPABASE_URL` (or `NEXT_PUBLIC_SUPABASE_URL`) and `SUPABASE_SECRET_KEY`
- * (or `SUPABASE_SERVICE_ROLE_KEY`) are configured.
+ * Client-safe wrapper for server-mediated Supabase persistence via `/api/phoenix`.
+ * Privileged database credentials remain strictly server-only inside `src/lib/supabaseAdmin.ts`.
  */
 export class SupabasePersistenceAdapter implements PersistenceAdapter {
   readonly mode = "supabase" as const;
 
-  static isConfigured(): boolean {
+  static hasPublicEnv(): boolean {
     return Boolean(
-      (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL) &&
-        (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY)
+      process.env.NEXT_PUBLIC_SUPABASE_URL &&
+        process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY
     );
   }
 
@@ -30,19 +28,21 @@ export class SupabasePersistenceAdapter implements PersistenceAdapter {
     return data.ok && data.db ? data.db : null;
   }
 
-  async save(db: PhoenixDatabase): Promise<void> {
-    await fetch("/api/phoenix", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ db }),
-    });
+  async save(_db: PhoenixDatabase): Promise<void> {
+    void _db;
+    throw new Error(
+      "Full database snapshot writes are disabled for security. Use scoped action operations against POST /api/phoenix."
+    );
   }
 
   async clear(): Promise<void> {
-    await fetch("/api/phoenix", {
+    const res = await fetch("/api/phoenix", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ action: "reset" }),
     });
+    if (!res.ok) {
+      throw new Error(`Unable to reset server state (${res.status}).`);
+    }
   }
 }

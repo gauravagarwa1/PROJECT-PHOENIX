@@ -8,7 +8,12 @@ import {
   validatePasswordStrength,
 } from "@/lib/auth";
 import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
-import { readServerDb, writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  readServerDb,
+  writeServerDb,
+} from "@/lib/serverDb";
 import {
   AcademicStageId,
   DemoAccount,
@@ -297,6 +302,7 @@ export async function POST(req: NextRequest) {
       email: emailNorm,
       passwordHash: hashPassword(input.password),
       isDemo: false,
+      isActive: true,
       role: input.role as UserRole,
       name: input.name.trim(),
       title,
@@ -367,7 +373,11 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
-    if (err instanceof AuthConfigurationError) {
+    if (
+      err instanceof AuthConfigurationError ||
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
       return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
     }
     return NextResponse.json(

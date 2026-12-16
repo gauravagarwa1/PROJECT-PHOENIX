@@ -49,6 +49,7 @@ export interface DemoAccount {
   password?: string; // Seeded demo convenience only; real accounts use passwordHash
   passwordHash?: string; // scrypt salted hash (`salt:hash`)
   isDemo?: boolean;
+  isActive?: boolean;
   role: UserRole;
   name: string;
   title: string;

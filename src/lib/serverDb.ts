@@ -54,34 +54,73 @@ function broadcastUpdate(db: PhoenixDatabase): void {
   }
 }
 
+export class DatabaseConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DatabaseConfigurationError";
+  }
+}
+
+export class DatabasePersistenceError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "DatabasePersistenceError";
+  }
+}
+
+export function clearServerDbCacheForTests(): void {
+  delete globalStore.__phoenixDbCache;
+}
+
+function buildSeededDatabase(): PhoenixDatabase {
+  const seeded = createSeedDatabase();
+  seeded.revision = 1;
+  seeded.updatedAt = new Date().toISOString();
+  seeded.accounts = seeded.accounts.map((a) => ({ ...a, isDemo: true, isActive: true }));
+  seeded.revokedSessions = [];
+  seeded.consentRecords = [];
+  seeded.auditLogs = [];
+  return seeded;
+}
+
 export async function readServerDb(): Promise<PhoenixDatabase> {
-  if (globalStore.__phoenixDbCache) {
-    return globalStore.__phoenixDbCache;
+  const mode = getPersistenceMode();
+
+  if (mode === "unconfigured") {
+    throw new DatabaseConfigurationError(
+      "Database persistence is not configured. Set SUPABASE_URL (or NEXT_PUBLIC_SUPABASE_URL) and SUPABASE_SERVICE_ROLE_KEY in your server environment."
+    );
   }
 
-  const supabase = getSupabaseAdminClient();
-  if (supabase) {
+  if (mode === "supabase-postgres") {
+    const supabase = getSupabaseAdminClient();
+    if (!supabase) {
+      throw new DatabaseConfigurationError("Supabase admin client could not be initialized.");
+    }
+
+    let data: { payload?: unknown; revision?: number } | null = null;
+    let queryError: { message: string } | null = null;
+
     try {
-      const { data, error } = await supabase
+      const res = await supabase
         .from("phoenix_state")
-        .select("payload")
+        .select("payload, revision")
         .eq("id", "main")
         .maybeSingle();
-
-      if (!error && data?.payload && Array.isArray((data.payload as PhoenixDatabase).students)) {
-        const dbPayload = data.payload as PhoenixDatabase;
-        globalStore.__phoenixDbCache = dbPayload;
-        return dbPayload;
-      }
-    } catch {
-      // Fall back cleanly if table not yet seeded
+      data = res.data;
+      queryError = res.error;
+    } catch (err) {
+      throw new DatabasePersistenceError(
+        `Supabase read failed: ${err instanceof Error ? err.message : "Network or client error"}`
+      );
     }
-  }
 
-  if (getPersistenceMode() !== "unconfigured") {
-    try {
-      const raw = await fs.readFile(DB_FILE, "utf-8");
-      const parsed = JSON.parse(raw) as Partial<PhoenixDatabase>;
+    if (queryError) {
+      throw new DatabasePersistenceError(`Supabase read error: ${queryError.message}`);
+    }
+
+    if (data?.payload) {
+      const parsed = data.payload as Partial<PhoenixDatabase>;
       if (
         typeof parsed.version === "number" &&
         Array.isArray(parsed.students) &&
@@ -89,95 +128,156 @@ export async function readServerDb(): Promise<PhoenixDatabase> {
       ) {
         const normalized: PhoenixDatabase = {
           ...(parsed as PhoenixDatabase),
-          revision: parsed.revision ?? 1,
+          revision: Number(data.revision ?? parsed.revision ?? 1),
           updatedAt: parsed.updatedAt ?? parsed.seededAt ?? new Date().toISOString(),
         };
         globalStore.__phoenixDbCache = normalized;
         return normalized;
       }
-    } catch {
-      // Seed fresh database on first boot
+      throw new DatabasePersistenceError("Supabase phoenix_state payload failed schema validation.");
     }
+
+    // Empty Supabase table on first boot: seed initial ecosystem row persistently
+    const seeded = buildSeededDatabase();
+    return writeServerDb(seeded);
   }
 
-  const seeded = createSeedDatabase();
-  seeded.revision = 1;
-  seeded.updatedAt = new Date().toISOString();
-  seeded.accounts = seeded.accounts.map((a) => ({ ...a, isDemo: true }));
-  seeded.revokedSessions = [];
-  seeded.consentRecords = [];
-  seeded.auditLogs = [];
-  await writeServerDb(seeded);
-  return seeded;
+  if (globalStore.__phoenixDbCache) {
+    return globalStore.__phoenixDbCache;
+  }
+
+  try {
+    const raw = await fs.readFile(DB_FILE, "utf-8");
+    const parsed = JSON.parse(raw) as Partial<PhoenixDatabase>;
+    if (
+      typeof parsed.version === "number" &&
+      Array.isArray(parsed.students) &&
+      Array.isArray(parsed.projects)
+    ) {
+      const normalized: PhoenixDatabase = {
+        ...(parsed as PhoenixDatabase),
+        revision: parsed.revision ?? 1,
+        updatedAt: parsed.updatedAt ?? parsed.seededAt ?? new Date().toISOString(),
+      };
+      globalStore.__phoenixDbCache = normalized;
+      return normalized;
+    }
+  } catch {
+    // Seed fresh local development database on first boot
+  }
+
+  const seeded = buildSeededDatabase();
+  return writeServerDb(seeded);
 }
 
 export async function writeServerDb(db: PhoenixDatabase): Promise<PhoenixDatabase> {
+  const mode = getPersistenceMode();
+
+  if (mode === "unconfigured") {
+    throw new DatabaseConfigurationError(
+      "Database persistence is not configured. Refusing silent in-memory fallback in production."
+    );
+  }
+
+  const baseRevision =
+    mode === "supabase-postgres"
+      ? (db.revision ?? 0)
+      : (globalStore.__phoenixDbCache?.revision ?? db.revision ?? 0);
+
   const nextDb: PhoenixDatabase = {
     ...db,
-    revision: (globalStore.__phoenixDbCache?.revision ?? db.revision ?? 0) + 1,
+    revision: baseRevision + 1,
     updatedAt: new Date().toISOString(),
   };
-  globalStore.__phoenixDbCache = nextDb;
 
-  const mode = getPersistenceMode();
-  if (mode === "development-local" || mode === "ephemeral-demo") {
+  if (mode === "supabase-postgres") {
+    const supabase = getSupabaseAdminClient();
+    if (!supabase) {
+      throw new DatabaseConfigurationError("Supabase admin client could not be initialized.");
+    }
+
+    let upsertError: { message: string } | null = null;
+    try {
+      const res = await supabase.from("phoenix_state").upsert({
+        id: "main",
+        revision: nextDb.revision,
+        payload: nextDb,
+        updated_at: nextDb.updatedAt,
+      });
+      upsertError = res.error;
+    } catch (err) {
+      throw new DatabasePersistenceError(
+        `Supabase write failed: ${err instanceof Error ? err.message : "Network or client error"}`
+      );
+    }
+
+    if (upsertError) {
+      throw new DatabasePersistenceError(`Supabase persistence error: ${upsertError.message}`);
+    }
+
+    // Mirror latest audit log safely (audit_logs has no FK blocker)
+    if (nextDb.auditLogs && nextDb.auditLogs.length > 0) {
+      const latestAudit = nextDb.auditLogs[0];
+      try {
+        await supabase.from("audit_logs").upsert({
+          id: latestAudit.id,
+          actor_user_id: latestAudit.actorUserId,
+          actor_role: latestAudit.actorRole,
+          action: latestAudit.action,
+          target_type: latestAudit.targetType,
+          target_id: latestAudit.targetId ?? null,
+          metadata: latestAudit.metadata ?? {},
+          created_at: latestAudit.createdAt,
+        });
+      } catch {
+        // Non-fatal auxiliary mirror failure
+      }
+    }
+
+    // Mirror latest consent record only when corresponding normalized student row exists
+    if (nextDb.consentRecords && nextDb.consentRecords.length > 0) {
+      const latestConsent = nextDb.consentRecords[0];
+      try {
+        const { data: studentExists } = await supabase
+          .from("student_profiles")
+          .select("id")
+          .eq("id", latestConsent.studentId)
+          .maybeSingle();
+
+        if (studentExists) {
+          await supabase.from("consent_records").upsert({
+            id: latestConsent.id,
+            student_id: latestConsent.studentId,
+            consent_type: latestConsent.consentType,
+            granted: latestConsent.granted,
+            actor_user_id: latestConsent.actorUserId,
+            recorded_at: latestConsent.recordedAt,
+          });
+        }
+      } catch {
+        // Non-fatal auxiliary mirror failure
+      }
+    }
+  } else {
     try {
       await fs.mkdir(DATA_DIR, { recursive: true });
       await fs.writeFile(DB_FILE, JSON.stringify(nextDb, null, 2), "utf-8");
-    } catch {
-      // Graceful no-op if read-only
+    } catch (err) {
+      if (mode !== "ephemeral-demo") {
+        throw new DatabasePersistenceError(
+          `Local development storage write failed: ${err instanceof Error ? err.message : "Unknown error"}`
+        );
+      }
     }
   }
 
-  const supabase = getSupabaseAdminClient();
-  if (supabase) {
-    const { error } = await supabase.from("phoenix_state").upsert({
-      id: "main",
-      revision: nextDb.revision,
-      payload: nextDb,
-      updated_at: nextDb.updatedAt,
-    });
-    if (error) {
-      throw new Error(`Supabase persistence error: ${error.message}`);
-    }
-
-    // Mirror latest audit logs & consent records into normalized tables when present
-    if (nextDb.auditLogs && nextDb.auditLogs.length > 0) {
-      const latestAudit = nextDb.auditLogs[0];
-      void supabase.from("audit_logs").upsert({
-        id: latestAudit.id,
-        actor_user_id: latestAudit.actorUserId,
-        actor_role: latestAudit.actorRole,
-        action: latestAudit.action,
-        target_type: latestAudit.targetType,
-        target_id: latestAudit.targetId ?? null,
-        metadata: latestAudit.metadata ?? {},
-        created_at: latestAudit.createdAt,
-      });
-    }
-    if (nextDb.consentRecords && nextDb.consentRecords.length > 0) {
-      const latestConsent = nextDb.consentRecords[0];
-      void supabase.from("consent_records").upsert({
-        id: latestConsent.id,
-        student_id: latestConsent.studentId,
-        consent_type: latestConsent.consentType,
-        granted: latestConsent.granted,
-        actor_user_id: latestConsent.actorUserId,
-        recorded_at: latestConsent.recordedAt,
-      });
-    }
-  }
-
+  globalStore.__phoenixDbCache = nextDb;
   broadcastUpdate(nextDb);
   return nextDb;
 }
 
 export async function resetServerDb(): Promise<PhoenixDatabase> {
-  const fresh = createSeedDatabase();
-  fresh.accounts = fresh.accounts.map((a) => ({ ...a, isDemo: true }));
-  fresh.revokedSessions = [];
-  fresh.consentRecords = [];
-  fresh.auditLogs = [];
+  const fresh = buildSeededDatabase();
   return writeServerDb(fresh);
 }
 

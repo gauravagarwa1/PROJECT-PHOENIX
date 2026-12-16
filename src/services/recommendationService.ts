@@ -239,6 +239,7 @@ export function computeStreamEvidence(
 export function getEligibleRecruiterCandidates(students: StudentProfile[]): StudentProfile[] {
   return students.filter(
     (s) =>
+      s.age >= 18 &&
       s.isAdultEligibleForRecruitment === true &&
       s.consentToRecruiterDiscovery === true &&
       (s.stageId === "stage_4_graduation" ||

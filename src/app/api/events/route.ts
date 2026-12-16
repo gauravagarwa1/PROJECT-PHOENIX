@@ -1,4 +1,4 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest } from "next/server";
 import { requireAuthenticatedActor } from "@/lib/authorization";
 import { subscribeToDbUpdates } from "@/lib/serverDb";
 
@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 export async function GET(req: NextRequest) {
   const auth = await requireAuthenticatedActor(req);
   if (!auth.ok) {
-    return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+    return auth.response;
   }
 
   const encoder = new TextEncoder();

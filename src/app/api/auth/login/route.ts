@@ -13,7 +13,12 @@ import {
   clearFailedLogins,
   recordFailedLogin,
 } from "@/lib/rateLimit";
-import { readServerDb, writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  readServerDb,
+  writeServerDb,
+} from "@/lib/serverDb";
 import { UserRole } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
@@ -154,7 +159,13 @@ export async function POST(req: NextRequest) {
             demoMode && account.isDemo && account.password && account.password === password
           ));
 
-    if (!account || !valid) {
+    if (!account || account.isActive === false || !valid) {
+      if (account && account.isActive === false) {
+        return NextResponse.json(
+          { ok: false, error: "This account has been deactivated." },
+          { status: 403 }
+        );
+      }
       recordFailedLogin(rateKey);
       const audited = appendAuditLog(db, {
         actorUserId: account?.id ?? "unknown",
@@ -216,7 +227,11 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
-    if (err instanceof AuthConfigurationError) {
+    if (
+      err instanceof AuthConfigurationError ||
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
       return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
     }
     return NextResponse.json(

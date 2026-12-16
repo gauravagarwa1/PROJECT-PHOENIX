@@ -7,11 +7,21 @@ import {
   requireRole,
   scopeDatabaseForActor,
 } from "@/lib/authorization";
-import { writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  writeServerDb,
+} from "@/lib/serverDb";
 import { runAIEvaluationServer } from "@/services/aiEvaluationService";
 import { PhoenixRepository } from "@/services/phoenixRepository";
 import { computeCandidateJobMatch } from "@/services/recommendationService";
-import { PhoenixDatabase } from "@/types/phoenix";
+import {
+  AcademicStageId,
+  DomainName,
+  PhoenixDatabase,
+  ProjectDefinition,
+  StudentProfile,
+} from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
 
@@ -22,6 +32,110 @@ const criterionScoresSchema = z.object({
   researchQuality: z.number().min(0).max(100),
   communication: z.number().min(0).max(100),
   subjectKnowledge: z.number().min(0).max(100),
+});
+
+const stageIdEnum = z.enum([
+  "stage_1_6_8",
+  "stage_2_9_10",
+  "stage_3_11_12",
+  "stage_4_graduation",
+  "stage_5_career_prep",
+  "stage_6_employment",
+]);
+
+const customProjectSchema = z.object({
+  title: z.string().min(3),
+  shortDescription: z.string().min(3),
+  description: z.string().min(3),
+  stageId: stageIdEnum,
+  academicLevel: z.string().min(2),
+  stream: z.enum(["Science", "Commerce", "Humanities", "Vocational", "Undecided"]).optional(),
+  degreeTrack: z.string().optional(),
+  domain: z.string().min(2),
+  difficulty: z.enum(["Beginner", "Intermediate", "Advanced", "Industry"]),
+  estimatedHours: z.number().min(1).max(500),
+  realWorldProblem: z.string().min(3),
+  learningObjectives: z.array(z.string()).min(1),
+  skills: z.array(z.string()).min(1),
+  instructions: z.array(z.string()).min(1),
+  milestones: z.array(
+    z.object({
+      id: z.string(),
+      title: z.string(),
+      description: z.string(),
+    })
+  ),
+  submissionRequirements: z.array(z.string()).min(1),
+  rubric: z.array(
+    z.object({
+      key: z.enum([
+        "creativity",
+        "problemSolving",
+        "practicalImplementation",
+        "researchQuality",
+        "communication",
+        "subjectKnowledge",
+      ]),
+      label: z.string(),
+      weight: z.number(),
+      description: z.string(),
+    })
+  ),
+  defaultDeadlineDays: z.number().min(1).max(365),
+  isIndustryChallenge: z.boolean().optional(),
+  companyName: z.string().optional(),
+  featured: z.boolean().optional(),
+});
+
+const addStudentSchema = z.object({
+  name: z.string().min(2),
+  email: z.string().email(),
+  classOrYear: z.string().min(2),
+  section: z.string().optional(),
+  stageId: stageIdEnum,
+  age: z.number().int().min(10).max(100),
+  isAdultEligibleForRecruitment: z.boolean(),
+  consentToRecruiterDiscovery: z.boolean(),
+  institution: z.string().min(2),
+  stream: z.enum(["Science", "Commerce", "Humanities", "Vocational", "Undecided"]).optional(),
+  degree: z.string().optional(),
+  specialization: z.string().optional(),
+  bio: z.string(),
+  location: z.string(),
+  parentId: z.string().optional(),
+  teacherIds: z.array(z.string()),
+  counsellorId: z.string().optional(),
+  interests: z.array(
+    z.object({
+      domain: z.string(),
+      score: z.number().min(0).max(100),
+      projectsCompleted: z.number().min(0),
+      trend: z.enum(["rising", "steady", "emerging"]),
+    })
+  ),
+  skills: z.array(
+    z.object({
+      name: z.string(),
+      category: z.enum(["Technical", "Analytical", "Communication", "Creative", "Business", "Domain"]),
+      level: z.number().min(0).max(100),
+      verifiedCount: z.number().min(0),
+      lastUpdated: z.string(),
+    })
+  ),
+  completedProjectsCount: z.number().min(0),
+  overallProgress: z.number().min(0).max(100),
+  streakDays: z.number().min(0),
+  badges: z.array(z.string()),
+  timeline: z.array(
+    z.object({
+      id: z.string(),
+      date: z.string(),
+      stageId: stageIdEnum,
+      title: z.string(),
+      description: z.string(),
+      type: z.enum(["project", "skill", "assessment", "certificate", "counselling", "career"]),
+    })
+  ),
 });
 
 const operationSchema = z.discriminatedUnion("action", [
@@ -169,11 +283,11 @@ const operationSchema = z.discriminatedUnion("action", [
   }),
   z.object({
     action: z.literal("create_custom_project"),
-    project: z.any(),
+    project: customProjectSchema,
   }),
   z.object({
     action: z.literal("add_student_record"),
-    student: z.any(),
+    student: addStudentSchema,
   }),
   z.object({
     action: z.literal("mark_notif_read"),
@@ -400,12 +514,22 @@ export async function POST(req: NextRequest) {
         }
 
         // Enforce server-side child safety on consent changes
+        const isEligibleStage =
+          student.stageId === "stage_4_graduation" ||
+          student.stageId === "stage_5_career_prep" ||
+          student.stageId === "stage_6_employment";
+        const isVerifiedAdult =
+          student.age >= 18 &&
+          isEligibleStage &&
+          student.isAdultEligibleForRecruitment === true;
+
         const requestedConsent = op.patch.consentToRecruiterDiscovery;
-        if (requestedConsent === true && !student.isAdultEligibleForRecruitment) {
+        if (requestedConsent === true && !isVerifiedAdult) {
           return NextResponse.json(
             {
               ok: false,
-              error: "Child safety lock: school-age learners cannot enable recruiter discovery.",
+              error:
+                "Child safety lock: school-age learners and minors under 18 cannot enable recruiter discovery.",
             },
             { status: 403 }
           );
@@ -416,7 +540,9 @@ export async function POST(req: NextRequest) {
           location: op.patch.location,
           targetCareerId: op.patch.targetCareerId,
           consentToRecruiterDiscovery:
-            requestedConsent !== undefined ? requestedConsent : student.consentToRecruiterDiscovery,
+            requestedConsent !== undefined
+              ? Boolean(isVerifiedAdult && requestedConsent)
+              : Boolean(isVerifiedAdult && student.consentToRecruiterDiscovery),
         };
         nextDb = PhoenixRepository.updateStudentProfile(db, op.studentId, safePatch);
 
@@ -502,6 +628,10 @@ export async function POST(req: NextRequest) {
         }
         if (
           !candidate.isAdultEligibleForRecruitment ||
+          candidate.age < 18 ||
+          (candidate.stageId !== "stage_4_graduation" &&
+            candidate.stageId !== "stage_5_career_prep" &&
+            candidate.stageId !== "stage_6_employment") ||
           (actor.role === "recruiter" && !candidate.consentToRecruiterDiscovery)
         ) {
           return NextResponse.json(
@@ -545,6 +675,10 @@ export async function POST(req: NextRequest) {
         const candidate = db.students.find((s) => s.id === op.candidateId);
         if (
           !candidate ||
+          candidate.age < 18 ||
+          (candidate.stageId !== "stage_4_graduation" &&
+            candidate.stageId !== "stage_5_career_prep" &&
+            candidate.stageId !== "stage_6_employment") ||
           !candidate.isAdultEligibleForRecruitment ||
           !candidate.consentToRecruiterDiscovery
         ) {
@@ -599,13 +733,18 @@ export async function POST(req: NextRequest) {
       case "create_custom_project": {
         const roleErr = requireRole(actor, ["admin", "teacher"]);
         if (roleErr) return roleErr;
-        nextDb = PhoenixRepository.createCustomProject(db, op.project);
+        const normalizedProject: Omit<ProjectDefinition, "id"> = {
+          ...op.project,
+          stageId: op.project.stageId as AcademicStageId,
+          domain: op.project.domain as DomainName,
+        };
+        nextDb = PhoenixRepository.createCustomProject(db, normalizedProject);
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
           actorRole: actor.role,
           action: "PROJECT_CREATED",
           targetType: "project",
-          targetId: op.project?.title,
+          targetId: op.project.title,
         });
         break;
       }
@@ -613,13 +752,28 @@ export async function POST(req: NextRequest) {
       case "add_student_record": {
         const roleErr = requireRole(actor, ["admin"]);
         if (roleErr) return roleErr;
-        nextDb = PhoenixRepository.addStudentRecord(db, op.student);
+        const isAdultStage =
+          op.student.stageId === "stage_4_graduation" ||
+          op.student.stageId === "stage_5_career_prep" ||
+          op.student.stageId === "stage_6_employment";
+        const verifiedAdult = isAdultStage && op.student.age >= 18;
+        const safeStudent: Omit<StudentProfile, "id"> = {
+          ...op.student,
+          stageId: op.student.stageId as AcademicStageId,
+          interests: op.student.interests.map((i) => ({
+            ...i,
+            domain: i.domain as DomainName,
+          })),
+          isAdultEligibleForRecruitment: verifiedAdult && op.student.isAdultEligibleForRecruitment,
+          consentToRecruiterDiscovery: verifiedAdult && op.student.consentToRecruiterDiscovery,
+        };
+        nextDb = PhoenixRepository.addStudentRecord(db, safeStudent);
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
           actorRole: actor.role,
           action: "ADMIN_ENROLLED_STUDENT",
           targetType: "student",
-          targetId: op.student?.email,
+          targetId: op.student.email,
         });
         break;
       }
@@ -688,7 +842,16 @@ export async function POST(req: NextRequest) {
       revision: saved.revision,
       db: scopeDatabaseForActor(saved, actor),
     });
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
+      return NextResponse.json(
+        { ok: false, error: err.message },
+        { status: 503 }
+      );
+    }
     return NextResponse.json(
       { ok: false, error: "Malformed request or operation failed." },
       { status: 400 }

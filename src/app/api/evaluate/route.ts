@@ -6,7 +6,11 @@ import {
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
-import { writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  writeServerDb,
+} from "@/lib/serverDb";
 import { runAIEvaluationServer } from "@/services/aiEvaluationService";
 import { StudentProjectProgress } from "@/types/phoenix";
 
@@ -92,7 +96,13 @@ export async function POST(req: NextRequest) {
     await writeServerDb(audited);
 
     return NextResponse.json({ ok: true, report });
-  } catch {
+  } catch (err) {
+    if (
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
+      return NextResponse.json({ ok: false, error: err.message }, { status: 503 });
+    }
     return NextResponse.json(
       { ok: false, error: "Failed to evaluate submission" },
       { status: 400 }

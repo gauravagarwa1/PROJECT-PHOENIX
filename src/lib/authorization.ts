@@ -5,7 +5,11 @@ import {
   SignedSessionPayload,
   verifySessionToken,
 } from "./auth";
-import { readServerDb } from "./serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  readServerDb,
+} from "./serverDb";
 import { getEligibleRecruiterCandidates } from "@/services/recommendationService";
 import {
   AuditLogRecord,
@@ -70,7 +74,7 @@ export async function requireAuthenticatedActor(
     }
 
     const account = db.accounts.find((a) => a.id === payload.accountId);
-    if (!account) {
+    if (!account || account.isActive === false) {
       return {
         ok: false,
         response: NextResponse.json(
@@ -80,9 +84,26 @@ export async function requireAuthenticatedActor(
       };
     }
 
+    if (
+      account.role !== payload.role ||
+      account.linkedProfileId !== payload.linkedProfileId
+    ) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          { ok: false, error: "Session role mismatch. Please sign in again." },
+          { status: 401 }
+        ),
+      };
+    }
+
     return { ok: true, ctx: { actor: payload, db } };
   } catch (err) {
-    if (err instanceof AuthConfigurationError) {
+    if (
+      err instanceof AuthConfigurationError ||
+      err instanceof DatabaseConfigurationError ||
+      err instanceof DatabasePersistenceError
+    ) {
       return {
         ok: false,
         response: NextResponse.json(
@@ -144,6 +165,10 @@ export function canAccessStudentRecord(
       return true;
     case "recruiter":
       return (
+        student.age >= 18 &&
+        (student.stageId === "stage_4_graduation" ||
+          student.stageId === "stage_5_career_prep" ||
+          student.stageId === "stage_6_employment") &&
         student.isAdultEligibleForRecruitment === true &&
         student.consentToRecruiterDiscovery === true
       );
