@@ -9,6 +9,7 @@ import {
   verifySessionToken,
 } from "@/lib/auth";
 import { issuePasswordResetForAccount } from "@/lib/passwordReset";
+import { canAccessJobDiscovery } from "@/lib/studentHelpers";
 import {
   appendAuditLog,
   canAccessStudentRecord,
@@ -265,5 +266,20 @@ describe("Password Reset Security & Token Redaction", () => {
       exp: 9999999999,
     });
     expect(studentScoped.passwordResets).toEqual([]);
+  });
+});
+
+describe("Grade-Gated Job Discovery Eligibility", () => {
+  it("hides Job Discovery below Class 12 and enables it from Class 12 onwards", () => {
+    expect(canAccessJobDiscovery({ stageId: "stage_1_6_8", classOrYear: "Class 6" })).toBe(false);
+    expect(canAccessJobDiscovery({ stageId: "stage_1_6_8", classOrYear: "Class 8" })).toBe(false);
+    expect(canAccessJobDiscovery({ stageId: "stage_2_9_10", classOrYear: "Class 10" })).toBe(false);
+    expect(canAccessJobDiscovery({ stageId: "stage_3_11_12", classOrYear: "Class 11" })).toBe(false);
+
+    expect(canAccessJobDiscovery({ stageId: "stage_3_11_12", classOrYear: "Class 12" })).toBe(true);
+    expect(canAccessJobDiscovery({ stageId: "stage_3_11_12", classOrYear: "Grade XII" })).toBe(true);
+    expect(canAccessJobDiscovery({ stageId: "stage_4_graduation", classOrYear: "B.Tech Year 4" })).toBe(true);
+    expect(canAccessJobDiscovery({ stageId: "stage_5_career_prep", classOrYear: "Final Year" })).toBe(true);
+    expect(canAccessJobDiscovery({ stageId: "stage_6_employment", classOrYear: "Graduate" })).toBe(true);
   });
 });

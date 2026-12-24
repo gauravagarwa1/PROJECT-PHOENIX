@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
@@ -34,6 +34,7 @@ import {
   X,
 } from "lucide-react";
 import { usePhoenix } from "@/context/PhoenixContext";
+import { canAccessJobDiscovery, getActiveStudent } from "@/lib/studentHelpers";
 import { UserRole } from "@/types/phoenix";
 
 interface NavItem {
@@ -140,6 +141,17 @@ export function PortalShell({
   const [mobileOpen, setMobileOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [switchingRole, setSwitchingRole] = useState(false);
+  const [, setStudentPreviewTick] = useState(0);
+
+  useEffect(() => {
+    const handleStudentChange = () => setStudentPreviewTick((t) => t + 1);
+    window.addEventListener("phoenix-active-student-change", handleStudentChange);
+    window.addEventListener("storage", handleStudentChange);
+    return () => {
+      window.removeEventListener("phoenix-active-student-change", handleStudentChange);
+      window.removeEventListener("storage", handleStudentChange);
+    };
+  }, []);
 
   const activeAccount =
     (session?.role === role
@@ -157,7 +169,11 @@ export function PortalShell({
   );
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
 
-  const navItems = ROLE_NAVS[role];
+  const activeStudent = role === "student" ? getActiveStudent(db, session) : null;
+  const navItems =
+    role === "student" && !canAccessJobDiscovery(activeStudent)
+      ? ROLE_NAVS[role].filter((item) => item.href !== "/student/jobs")
+      : ROLE_NAVS[role];
 
   const handleSwitchRole = async (targetRole: UserRole) => {
     setSwitchingRole(true);

@@ -6,7 +6,11 @@ import { PortalShell } from "@/components/layout/PortalShell";
 import { ApplicationStatusBadge, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
-import { getActiveStudent, setActivePreviewStudentId } from "@/lib/studentHelpers";
+import {
+  canAccessJobDiscovery,
+  getActiveStudent,
+  setActivePreviewStudentId,
+} from "@/lib/studentHelpers";
 import { computeCandidateJobMatch } from "@/services/recommendationService";
 import { JobPosting } from "@/types/phoenix";
 
@@ -28,8 +32,23 @@ export default function StudentJobsPage() {
     });
   };
 
+  const isJobDiscoveryAllowed = canAccessJobDiscovery(student);
   const myApps = db.applications.filter((a) => a.candidateId === student.id);
   const myInterviews = db.interviews.filter((i) => i.candidateId === student.id);
+
+  const switchToClass12Preview = () => {
+    const class12Student = db.students.find(
+      (s) => s.stageId === "stage_3_11_12" && /\b12\b/i.test(s.classOrYear)
+    );
+    if (!class12Student) return;
+    setActivePreviewStudentId(class12Student.id);
+    setForceRefresh((v) => v + 1);
+    addToast({
+      title: `Previewing Class 12: ${class12Student.name}`,
+      description: "Class 12 Job Discovery preview unlocked.",
+      variant: "info",
+    });
+  };
 
   const handleApply = (e: React.FormEvent) => {
     e.preventDefault();
@@ -56,7 +75,7 @@ export default function StudentJobsPage() {
         description="Eligible adult graduates can discover skill-matched opportunities and manage explicit recruiter visibility consent."
       />
 
-      {!student.isAdultEligibleForRecruitment ? (
+      {!isJobDiscoveryAllowed ? (
         <HoverLiftCard className="p-8 space-y-4 border-phoenix-300 bg-phoenix-50/40">
           <div className="flex items-start gap-4">
             <div className="h-12 w-12 rounded-2xl bg-phoenix-100 text-phoenix-700 flex items-center justify-center shrink-0">
@@ -64,12 +83,19 @@ export default function StudentJobsPage() {
             </div>
             <div className="space-y-2">
               <h2 className="text-lg font-bold text-navy">
-                Protected School-Age Mode ({student.classOrYear})
+                Job Discovery Unlocks From Class 12 ({student.classOrYear})
               </h2>
               <p className="text-sm text-navy-700 leading-relaxed max-w-2xl">
-                Because <strong>{student.name}</strong> is in {student.classOrYear} (school-age learner), Project Phoenix strictly disables recruiter profile visibility and job applications. Focus on building projects, discovering skills, and exploring careers safely.
+                Because <strong>{student.name}</strong> is in {student.classOrYear} (below Class 12), Job Discovery is hidden and disabled. Focus on building projects, developing verified skills, and exploring career pathways first.
               </p>
               <div className="pt-2 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={switchToClass12Preview}
+                  className="rounded-xl border border-phoenix-300 bg-white px-4 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-50"
+                >
+                  Preview Class 12 Job Discovery
+                </button>
                 <button
                   type="button"
                   onClick={switchToGraduatePreview}
@@ -83,7 +109,29 @@ export default function StudentJobsPage() {
         </HoverLiftCard>
       ) : (
         <div className="space-y-6">
-          {/* Consent Banner */}
+          {/* Consent or Class 12 Preview Banner */}
+          {!student.isAdultEligibleForRecruitment ? (
+            <div className="rounded-2xl border border-phoenix-200 bg-phoenix-50/60 p-5 shadow-card flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <Lock className="h-5 w-5 text-phoenix-700 mt-0.5 shrink-0" />
+                <div>
+                  <p className="text-sm font-bold text-navy">
+                    Class 12 Job Discovery Preview ({student.classOrYear})
+                  </p>
+                  <p className="text-xs text-navy-600">
+                    Explore skill-matched roles and required competencies for future planning. Recruiter profile visibility and direct job applications unlock after entering Graduation (18+) with explicit consent.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={switchToGraduatePreview}
+                className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shrink-0"
+              >
+                Preview Stage 6 as Graduate
+              </button>
+            </div>
+          ) : (
           <div className="rounded-2xl border border-phoenix-200 bg-white p-5 shadow-card flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <ShieldCheck className="h-5 w-5 text-emerald-600 mt-0.5 shrink-0" />
@@ -115,6 +163,7 @@ export default function StudentJobsPage() {
               {student.consentToRecruiterDiscovery ? "Pause Recruiter Visibility" : "Opt In to Recruiter Visibility"}
             </button>
           </div>
+          )}
 
           {/* Open Jobs */}
           <div className="grid md:grid-cols-2 gap-5">
@@ -152,7 +201,12 @@ export default function StudentJobsPage() {
                     </div>
 
                     <div className="pt-3 border-t border-phoenix-100 flex items-center justify-between">
-                      {existingApp ? (
+                      {!student.isAdultEligibleForRecruitment ? (
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-navy-500">
+                          <Lock className="h-3.5 w-3.5 text-phoenix-600" />
+                          Applications unlock at Graduation (18+)
+                        </span>
+                      ) : existingApp ? (
                         <div className="flex items-center gap-2">
                           <CheckCircle2 className="h-4 w-4 text-emerald-600" />
                           <ApplicationStatusBadge status={existingApp.status} />

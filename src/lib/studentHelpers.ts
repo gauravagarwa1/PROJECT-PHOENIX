@@ -31,7 +31,31 @@ export function getActiveStudent(
 export function setActivePreviewStudentId(studentId: string): void {
   if (typeof window !== "undefined") {
     window.localStorage.setItem(ACTIVE_PREVIEW_STUDENT_KEY, studentId);
+    window.dispatchEvent(new Event("phoenix-active-student-change"));
   }
+}
+
+/**
+ * Job Discovery starts from Class 12 onwards (Class 12 exploration preview +
+ * Graduation/Career Prep/Employment full access). Learners below Class 12 never
+ * see the Job Discovery option.
+ */
+export function canAccessJobDiscovery(
+  student: Pick<StudentProfile, "stageId" | "classOrYear"> | null | undefined
+): boolean {
+  if (!student) return false;
+  if (
+    student.stageId === "stage_4_graduation" ||
+    student.stageId === "stage_5_career_prep" ||
+    student.stageId === "stage_6_employment"
+  ) {
+    return true;
+  }
+  if (student.stageId === "stage_3_11_12") {
+    const normalized = student.classOrYear.trim().toLowerCase();
+    return /\b12\b/.test(normalized) || normalized.includes("xii");
+  }
+  return false;
 }
 
 export function getActiveTeacher(
