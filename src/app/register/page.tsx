@@ -22,37 +22,43 @@ import {
 import { usePhoenix } from "@/context/PhoenixContext";
 import { AcademicStageId, UserRole } from "@/types/phoenix";
 
-const registerSchema = z.object({
-  name: z.string().trim().min(2, "Enter your full name (at least 2 characters)"),
-  email: z.string().trim().email("Enter a valid email address"),
-  password: z
-    .string()
-    .min(8, "Password must be at least 8 characters")
-    .regex(/[A-Z]/, "Include at least one uppercase letter")
-    .regex(/[a-z]/, "Include at least one lowercase letter")
-    .regex(/[0-9]/, "Include at least one number"),
-  role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
-  institution: z.string().min(2, "Enter school, college, or organization name"),
-  location: z.string().optional(),
-  // Role-specific optional fields
-  stageId: z
-    .enum([
-      "stage_1_6_8",
-      "stage_2_9_10",
-      "stage_3_11_12",
-      "stage_4_graduation",
-      "stage_5_career_prep",
-      "stage_6_employment",
-    ])
-    .optional(),
-  classOrYear: z.string().optional(),
-  age: z.coerce.number().min(10).max(80).optional(),
-  primaryInterest: z.string().optional(),
-  childEmail: z.string().optional(),
-  relation: z.string().optional(),
-  companyName: z.string().optional(),
-  industry: z.string().optional(),
-});
+const registerSchema = z
+  .object({
+    name: z.string().trim().min(2, "Enter your full name (at least 2 characters)"),
+    email: z.string().trim().email("Enter a valid email address"),
+    password: z
+      .string()
+      .min(8, "Password must be at least 8 characters")
+      .regex(/[A-Z]/, "Include at least one uppercase letter")
+      .regex(/[a-z]/, "Include at least one lowercase letter")
+      .regex(/[0-9]/, "Include at least one number"),
+    confirmPassword: z.string().min(1, "Please confirm your password"),
+    role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
+    institution: z.string().min(2, "Enter school, college, or organization name"),
+    location: z.string().optional(),
+    // Role-specific optional fields
+    stageId: z
+      .enum([
+        "stage_1_6_8",
+        "stage_2_9_10",
+        "stage_3_11_12",
+        "stage_4_graduation",
+        "stage_5_career_prep",
+        "stage_6_employment",
+      ])
+      .optional(),
+    classOrYear: z.string().optional(),
+    age: z.coerce.number().min(10).max(80).optional(),
+    primaryInterest: z.string().optional(),
+    childEmail: z.string().optional(),
+    relation: z.string().optional(),
+    companyName: z.string().optional(),
+    industry: z.string().optional(),
+  })
+  .refine((data) => data.password === data.confirmPassword, {
+    message: "Passwords do not match",
+    path: ["confirmPassword"],
+  });
 
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
@@ -95,7 +101,9 @@ export default function RegisterPage() {
 
   const onSubmit = async (vals: RegisterFormValues) => {
     setServerError(null);
-    const res = await registerAccount(vals);
+    const { confirmPassword, ...payload } = vals;
+    void confirmPassword;
+    const res = await registerAccount(payload);
     if (!res.ok || !res.role) {
       setServerError(res.error ?? "Unable to create account.");
       return;
@@ -215,6 +223,7 @@ export default function RegisterPage() {
                 </label>
                 <input
                   type="password"
+                  autoComplete="new-password"
                   {...register("password")}
                   placeholder="e.g., Phoenix2026"
                   className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
@@ -223,6 +232,22 @@ export default function RegisterPage() {
               </div>
 
               <div>
+                <label className="block text-xs font-bold text-navy mb-1">
+                  Confirm Password
+                </label>
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  {...register("confirmPassword")}
+                  placeholder="Re-enter your password"
+                  className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 px-3.5 py-2.5 text-sm text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
+                />
+                {errors.confirmPassword && (
+                  <p className="text-xs text-rose-600 mt-1">{errors.confirmPassword.message}</p>
+                )}
+              </div>
+
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-navy mb-1">
                   {activeRole === "recruiter" ? "Company / Organization" : "School / University / Institution"}
                 </label>
