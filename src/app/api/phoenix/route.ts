@@ -302,6 +302,18 @@ const operationSchema = z.discriminatedUnion("action", [
     student: addStudentSchema,
   }),
   z.object({
+    action: z.literal("send_parent_teacher_message"),
+    studentId: z.string().trim().min(1),
+    teacherId: z.string().trim().min(1),
+    parentId: z.string().trim().optional(),
+    subject: z.string().trim().min(2, "Subject must be at least 2 characters").max(120),
+    message: z.string().trim().min(3, "Message must be at least 3 characters").max(1000),
+  }),
+  z.object({
+    action: z.literal("mark_parent_teacher_message_read"),
+    messageId: z.string().trim().min(1),
+  }),
+  z.object({
     action: z.literal("mark_notif_read"),
     notifId: z.string(),
   }),
@@ -838,6 +850,126 @@ export async function POST(req: NextRequest) {
           targetType: "student",
           targetId: op.student.email,
         });
+        break;
+      }
+
+      case "send_parent_teacher_message": {
+        const roleErr = requireRole(actor, ["parent", "teacher", "admin"]);
+        if (roleErr) return roleErr;
+
+        const student = db.students.find((s) => s.id === op.studentId);
+        if (!student) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (!canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot message about an unrelated student." },
+            { status: 403 }
+          );
+        }
+
+        const teacher =
+          actor.role === "teacher"
+            ? db.teachers.find((t) => t.id === actor.linkedProfileId)
+            : db.teachers.find((t) => t.id === op.teacherId);
+        if (!teacher) {
+          return NextResponse.json({ ok: false, error: "Teacher not found." }, { status: 404 });
+        }
+
+        const parent =
+          actor.role === "parent"
+            ? db.parents.find(
+                (p) => p.id === actor.linkedProfileId && p.childStudentId === student.id
+              )
+            : db.parents.find(
+                (p) =>
+                  (op.parentId ? p.id === op.parentId : true) &&
+                  p.childStudentId === student.id
+              );
+
+        if (!parent) {
+          return NextResponse.json(
+            { ok: false, error: "No linked parent profile found for this student." },
+            { status: 404 }
+          );
+        }
+
+        const senderRole: "parent" | "teacher" =
+          actor.role === "teacher" ? "teacher" : "parent";
+        const nowIso = new Date().toISOString();
+        const msgRecord = {
+          id: `ptm-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          studentId: student.id,
+          studentName: student.name,
+          parentId: parent.id,
+          parentName: parent.name,
+          teacherId: teacher.id,
+          teacherName: teacher.name,
+          senderRole,
+          subject: op.subject.trim(),
+          message: op.message.trim(),
+          createdAt: nowIso,
+          readByTeacher: senderRole === "teacher",
+          readByParent: senderRole === "parent",
+        };
+
+        const notifForRecipient =
+          senderRole === "parent"
+            ? {
+                id: `not-ptm-${Date.now()}`,
+                recipientRole: "teacher" as const,
+                recipientProfileId: teacher.id,
+                title: `Message from ${parent.name}`,
+                message: `Regarding ${student.name}: ${op.subject.trim()}`,
+                category: "feedback" as const,
+                createdAt: nowIso,
+                read: false,
+                actionHref: "/teacher/messages",
+              }
+            : {
+                id: `not-ptm-${Date.now()}`,
+                recipientRole: "parent" as const,
+                recipientProfileId: parent.id,
+                title: `Reply from ${teacher.name}`,
+                message: `Regarding ${student.name}: ${op.subject.trim()}`,
+                category: "feedback" as const,
+                createdAt: nowIso,
+                read: false,
+                actionHref: "/parent/messages",
+              };
+
+        nextDb = {
+          ...db,
+          parentTeacherMessages: [msgRecord, ...(db.parentTeacherMessages ?? [])].slice(0, 200),
+          notifications: [notifForRecipient, ...db.notifications].slice(0, 100),
+        };
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "PARENT_TEACHER_MESSAGE_SENT",
+          targetType: "student",
+          targetId: student.id,
+          metadata: { senderRole, teacherId: teacher.id, parentId: parent.id },
+        });
+        break;
+      }
+
+      case "mark_parent_teacher_message_read": {
+        const roleErr = requireRole(actor, ["parent", "teacher", "admin"]);
+        if (roleErr) return roleErr;
+        nextDb = {
+          ...db,
+          parentTeacherMessages: (db.parentTeacherMessages ?? []).map((m) => {
+            if (m.id !== op.messageId) return m;
+            if (actor.role === "parent" && m.parentId === actor.linkedProfileId) {
+              return { ...m, readByParent: true };
+            }
+            if (actor.role === "teacher" && m.teacherId === actor.linkedProfileId) {
+              return { ...m, readByTeacher: true };
+            }
+            return m;
+          }),
+        };
         break;
       }
 

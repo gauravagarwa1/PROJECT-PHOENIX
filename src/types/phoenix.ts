@@ -474,6 +474,22 @@ export interface PasswordResetRecord {
   deliveryMethod: "email" | "admin_assisted" | "dev_local";
 }
 
+export interface ParentTeacherMessage {
+  id: string;
+  studentId: string;
+  studentName: string;
+  parentId: string;
+  parentName: string;
+  teacherId: string;
+  teacherName: string;
+  senderRole: "parent" | "teacher";
+  subject: string;
+  message: string;
+  createdAt: string;
+  readByTeacher: boolean;
+  readByParent: boolean;
+}
+
 export interface PhoenixDatabase {
   version: number;
   revision?: number;
@@ -500,6 +516,7 @@ export interface PhoenixDatabase {
   notifications: NotificationItem[];
   revokedSessions?: RevokedSessionRecord[];
   passwordResets?: PasswordResetRecord[];
+  parentTeacherMessages?: ParentTeacherMessage[];
   consentRecords?: ConsentRecord[];
   auditLogs?: AuditLogRecord[];
 }

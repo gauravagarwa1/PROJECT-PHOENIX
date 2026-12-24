@@ -132,6 +132,14 @@ interface PhoenixContextValue {
   markNotificationRead: (notifId: string) => void;
   dismissNotification: (notifId: string) => void;
   markAllNotificationsRead: (role: UserRole) => void;
+  sendParentTeacherMessage: (params: {
+    studentId: string;
+    teacherId: string;
+    parentId?: string;
+    subject: string;
+    message: string;
+  }) => Promise<boolean>;
+  markParentTeacherMessageRead: (messageId: string) => void;
 }
 
 const PhoenixContext = createContext<PhoenixContextValue | null>(null);
@@ -782,6 +790,36 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     [sendScopedOperation]
   );
 
+  const sendParentTeacherMessage = useCallback(
+    async (params: {
+      studentId: string;
+      teacherId: string;
+      parentId?: string;
+      subject: string;
+      message: string;
+    }) => {
+      return sendScopedOperation(
+        { action: "send_parent_teacher_message", ...params },
+        {
+          title: "Message sent",
+          description: "Your message was delivered and saved.",
+          variant: "success",
+        }
+      );
+    },
+    [sendScopedOperation]
+  );
+
+  const markParentTeacherMessageRead = useCallback(
+    (messageId: string) => {
+      void sendScopedOperation({
+        action: "mark_parent_teacher_message_read",
+        messageId,
+      });
+    },
+    [sendScopedOperation]
+  );
+
   return (
     <PhoenixContext.Provider
       value={{
@@ -821,6 +859,8 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         markNotificationRead,
         dismissNotification,
         markAllNotificationsRead,
+        sendParentTeacherMessage,
+        markParentTeacherMessageRead,
       }}
     >
       {children}

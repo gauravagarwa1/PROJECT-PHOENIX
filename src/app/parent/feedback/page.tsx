@@ -1,7 +1,8 @@
 "use client";
 
 import React from "react";
-import { MessageSquareHeart } from "lucide-react";
+import Link from "next/link";
+import { Mail, MessageSquareHeart } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
@@ -35,6 +36,15 @@ export default function ParentFeedbackPage() {
         badge={`Verified Teacher Remarks · ${child.name}`}
         title="Teacher Feedback"
         description="Direct feedback from faculty mentors on your child's practical submissions."
+        actions={
+          <Link
+            href="/parent/messages"
+            className="inline-flex items-center gap-1.5 rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shadow-sm hover:opacity-95 transition"
+          >
+            <Mail className="h-3.5 w-3.5" />
+            Message Teacher
+          </Link>
+        }
       />
 
       <div className="space-y-4">

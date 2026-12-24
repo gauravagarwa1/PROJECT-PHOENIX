@@ -311,5 +311,21 @@ export function scopeDatabaseForActor(
             return safe;
           })
         : [],
+    parentTeacherMessages:
+      actor.role === "admin"
+        ? db.parentTeacherMessages ?? []
+        : actor.role === "parent"
+          ? (db.parentTeacherMessages ?? []).filter(
+              (m) =>
+                m.parentId === actor.linkedProfileId &&
+                visibleStudentIds.has(m.studentId)
+            )
+          : actor.role === "teacher"
+            ? (db.parentTeacherMessages ?? []).filter(
+                (m) =>
+                  m.teacherId === actor.linkedProfileId &&
+                  visibleStudentIds.has(m.studentId)
+              )
+            : [],
   };
 }

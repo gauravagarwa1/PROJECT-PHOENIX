@@ -21,6 +21,7 @@ import {
   LayoutDashboard,
   Layers,
   LogOut,
+  Mail,
   Menu,
   MessageSquareHeart,
   Send,
@@ -69,6 +70,7 @@ const ROLE_NAVS: Record<UserRole, NavItem[]> = {
     { label: "Submissions & Grading", href: "/teacher/submissions", icon: <FileCheck2 className="h-4 w-4" /> },
     { label: "Class Analytics", href: "/teacher/analytics", icon: <BarChart3 className="h-4 w-4" /> },
     { label: "Feedback History", href: "/teacher/feedback", icon: <MessageSquareHeart className="h-4 w-4" /> },
+    { label: "Parent Messages", href: "/teacher/messages", icon: <Mail className="h-4 w-4" /> },
   ],
   parent: [
     { label: "Overview", href: "/parent", icon: <LayoutDashboard className="h-4 w-4" /> },
@@ -76,6 +78,7 @@ const ROLE_NAVS: Record<UserRole, NavItem[]> = {
     { label: "Project Progress", href: "/parent/projects", icon: <FolderKanban className="h-4 w-4" /> },
     { label: "Skills & Interests", href: "/parent/skills", icon: <Target className="h-4 w-4" /> },
     { label: "Teacher Feedback", href: "/parent/feedback", icon: <MessageSquareHeart className="h-4 w-4" /> },
+    { label: "Message Teacher", href: "/parent/messages", icon: <Mail className="h-4 w-4" /> },
     { label: "Career Exploration", href: "/parent/careers", icon: <Compass className="h-4 w-4" /> },
     { label: "Annual Report", href: "/parent/report", icon: <Award className="h-4 w-4" /> },
   ],

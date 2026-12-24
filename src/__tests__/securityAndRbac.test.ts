@@ -283,3 +283,81 @@ describe("Grade-Gated Job Discovery Eligibility", () => {
     expect(canAccessJobDiscovery({ stageId: "stage_6_employment", classOrYear: "Graduate" })).toBe(true);
   });
 });
+
+describe("Parent-Teacher Messaging Isolation", () => {
+  it("scopes parentTeacherMessages strictly to linked parent/teacher and hides them from unrelated roles", () => {
+    const db = {
+      ...createSeedDatabase(),
+      parentTeacherMessages: [
+        {
+          id: "ptm-1",
+          studentId: "stu-aarav",
+          studentName: "Aarav Sharma",
+          parentId: "par-rajesh",
+          parentName: "Rajesh Sharma",
+          teacherId: "tea-meera",
+          teacherName: "Meera Nair",
+          senderRole: "parent" as const,
+          subject: "Water system milestone",
+          message: "When is the prototype review?",
+          createdAt: new Date().toISOString(),
+          readByTeacher: false,
+          readByParent: true,
+        },
+        {
+          id: "ptm-2",
+          studentId: "stu-kabir-8",
+          studentName: "Kabir Verma",
+          parentId: "par-other",
+          parentName: "Other Parent",
+          teacherId: "tea-other",
+          teacherName: "Other Teacher",
+          senderRole: "parent" as const,
+          subject: "Other child query",
+          message: "Private message",
+          createdAt: new Date().toISOString(),
+          readByTeacher: false,
+          readByParent: true,
+        },
+      ],
+    };
+
+    const parentScoped = scopeDatabaseForActor(db, {
+      jti: "j-par",
+      accountId: "acc-parent",
+      role: "parent",
+      email: "parent@phoenix.demo",
+      name: "Rajesh Sharma",
+      linkedProfileId: "par-rajesh",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(parentScoped.parentTeacherMessages).toHaveLength(1);
+    expect(parentScoped.parentTeacherMessages?.[0].id).toBe("ptm-1");
+
+    const teacherScoped = scopeDatabaseForActor(db, {
+      jti: "j-tea",
+      accountId: "acc-teacher",
+      role: "teacher",
+      email: "teacher@phoenix.demo",
+      name: "Meera Nair",
+      linkedProfileId: "tea-meera",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(teacherScoped.parentTeacherMessages?.some((m) => m.id === "ptm-1")).toBe(true);
+    expect(teacherScoped.parentTeacherMessages?.some((m) => m.id === "ptm-2")).toBe(false);
+
+    const studentScoped = scopeDatabaseForActor(db, {
+      jti: "j-stu",
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav",
+      linkedProfileId: "stu-aarav",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(studentScoped.parentTeacherMessages).toEqual([]);
+  });
+});
