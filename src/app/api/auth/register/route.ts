@@ -25,8 +25,8 @@ import {
 export const dynamic = "force-dynamic";
 
 const registerSchema = z.object({
-  name: z.string().min(2, "Full name is required"),
-  email: z.string().email("Enter a valid email address"),
+  name: z.string().trim().min(2, "Full name is required"),
+  email: z.string().trim().email("Enter a valid email address"),
   password: z.string().min(8, "Password must be at least 8 characters"),
   role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
   institution: z.string().min(2).optional(),

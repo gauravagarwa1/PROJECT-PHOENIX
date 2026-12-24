@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -23,8 +22,23 @@ import {
 import { usePhoenix } from "@/context/PhoenixContext";
 import { UserRole } from "@/types/phoenix";
 
+function resolvePostLoginPath(role: UserRole): string {
+  const fallback = `/${role}`;
+  if (typeof window === "undefined") return fallback;
+  const nextParam = new URLSearchParams(window.location.search).get("next");
+  if (
+    nextParam &&
+    nextParam.startsWith(`/${role}`) &&
+    !nextParam.startsWith("//") &&
+    !nextParam.includes("://")
+  ) {
+    return nextParam;
+  }
+  return fallback;
+}
+
 const loginSchema = z.object({
-  email: z.string().email("Enter a valid email address"),
+  email: z.string().trim().email("Enter a valid email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
 });
 
@@ -40,7 +54,6 @@ const ROLE_ICON: Record<UserRole, React.ReactNode> = {
 };
 
 export default function LoginPage() {
-  const router = useRouter();
   const reduce = useReducedMotion();
   const { db, loginWithCredentials, quickLoginRole } = usePhoenix();
   const [authError, setAuthError] = useState<string | null>(null);
@@ -68,17 +81,22 @@ export default function LoginPage() {
 
   const onSubmit = async (values: LoginFormValues) => {
     setAuthError(null);
-    const res = await loginWithCredentials(values.email, values.password);
+    const res = await loginWithCredentials(values.email.trim(), values.password);
     if (!res.ok || !res.role) {
       setAuthError(res.error ?? "Authentication failed");
       return;
     }
-    router.push(`/${res.role}`);
+    window.location.assign(resolvePostLoginPath(res.role));
   };
 
   const handleInstantEnter = async (role: UserRole) => {
-    await quickLoginRole(role);
-    router.push(`/${role}`);
+    setAuthError(null);
+    const sess = await quickLoginRole(role);
+    if (!sess) {
+      setAuthError("Unable to start demo session. Please sign in with email and password.");
+      return;
+    }
+    window.location.assign(resolvePostLoginPath(role));
   };
 
   const demoAccounts = db.accounts.filter(

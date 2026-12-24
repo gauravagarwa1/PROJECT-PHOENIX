@@ -29,7 +29,9 @@ export function middleware(req: NextRequest) {
   if (!sessionCookie || !sessionCookie.includes(".")) {
     const loginUrl = new URL("/login", req.url);
     loginUrl.searchParams.set("next", pathname);
-    return NextResponse.redirect(loginUrl);
+    const res = NextResponse.redirect(loginUrl);
+    res.headers.set("Cache-Control", "no-store, must-revalidate");
+    return res;
   }
 
   return NextResponse.next();

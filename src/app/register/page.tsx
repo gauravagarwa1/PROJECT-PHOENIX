@@ -2,7 +2,6 @@
 
 import React, { useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -24,8 +23,8 @@ import { usePhoenix } from "@/context/PhoenixContext";
 import { AcademicStageId, UserRole } from "@/types/phoenix";
 
 const registerSchema = z.object({
-  name: z.string().min(2, "Enter your full name (at least 2 characters)"),
-  email: z.string().email("Enter a valid email address"),
+  name: z.string().trim().min(2, "Enter your full name (at least 2 characters)"),
+  email: z.string().trim().email("Enter a valid email address"),
   password: z
     .string()
     .min(8, "Password must be at least 8 characters")
@@ -67,7 +66,6 @@ const ROLE_CARDS: { role: UserRole; label: string; desc: string; icon: React.Rea
 ];
 
 export default function RegisterPage() {
-  const router = useRouter();
   const reduce = useReducedMotion();
   const { registerAccount } = usePhoenix();
   const [serverError, setServerError] = useState<string | null>(null);
@@ -102,7 +100,7 @@ export default function RegisterPage() {
       setServerError(res.error ?? "Unable to create account.");
       return;
     }
-    router.push(`/${res.role}`);
+    window.location.assign(`/${res.role}`);
   };
 
   return (
