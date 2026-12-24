@@ -3,10 +3,12 @@ import { createSeedDatabase } from "@/data/seedDatabase";
 import {
   AuthConfigurationError,
   getAuthSecret,
+  hashPasswordResetToken,
   signSessionToken,
   validatePasswordStrength,
   verifySessionToken,
 } from "@/lib/auth";
+import { issuePasswordResetForAccount } from "@/lib/passwordReset";
 import {
   appendAuditLog,
   canAccessStudentRecord,
@@ -215,5 +217,53 @@ describe("Phase 7 — Provider-Independent AI Evaluation & Graceful Fallback", (
     expect(report.evaluationVersion).toBeGreaterThanOrEqual(1);
     expect(report.history?.length).toBeGreaterThanOrEqual(1);
     expect(report.rationale).toBeTruthy();
+  });
+});
+
+describe("Password Reset Security & Token Redaction", () => {
+  it("stores only SHA-256 tokenHash (never raw token) and invalidates previous open resets", () => {
+    const db = createSeedDatabase();
+    const targetAcc = db.accounts.find((a) => a.id === "acc-student")!;
+    const first = issuePasswordResetForAccount(db, targetAcc, "email");
+    expect(first.rawToken.length).toBeGreaterThanOrEqual(64);
+    expect(first.record.tokenHash).toBe(hashPasswordResetToken(first.rawToken));
+    expect(first.record.tokenHash).not.toBe(first.rawToken);
+
+    const second = issuePasswordResetForAccount(first.nextDb, targetAcc, "admin_assisted");
+    expect(second.nextDb.passwordResets).toHaveLength(2);
+    expect(second.nextDb.passwordResets?.[0].usedAt).toBeUndefined();
+    expect(second.nextDb.passwordResets?.[1].usedAt).toBeTruthy();
+  });
+
+  it("strips tokenHash for admins and hides passwordResets completely from non-admin roles", () => {
+    const db = createSeedDatabase();
+    const targetAcc = db.accounts.find((a) => a.id === "acc-student")!;
+    const issued = issuePasswordResetForAccount(db, targetAcc, "admin_assisted");
+
+    const adminScoped = scopeDatabaseForActor(issued.nextDb, {
+      jti: "j-adm",
+      accountId: "acc-admin",
+      role: "admin",
+      email: "admin@phoenix.demo",
+      name: "Admin",
+      linkedProfileId: "adm-vikram",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(adminScoped.passwordResets).toHaveLength(1);
+    expect(adminScoped.passwordResets?.[0].tokenHash).toBeUndefined();
+    expect(adminScoped.passwordResets?.[0].email).toBe(targetAcc.email);
+
+    const studentScoped = scopeDatabaseForActor(issued.nextDb, {
+      jti: "j-stu",
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav",
+      linkedProfileId: "stu-aarav",
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(studentScoped.passwordResets).toEqual([]);
   });
 });

@@ -138,3 +138,17 @@ export function verifySessionToken(token: string | undefined): SignedSessionPayl
     return null;
   }
 }
+
+export const PASSWORD_RESET_TTL_MS = 15 * 60 * 1000;
+
+export function hashPasswordResetToken(rawToken: string): string {
+  return crypto.createHash("sha256").update(rawToken.trim()).digest("hex");
+}
+
+export function generatePasswordResetToken(): {
+  rawToken: string;
+  tokenHash: string;
+} {
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  return { rawToken, tokenHash: hashPasswordResetToken(rawToken) };
+}

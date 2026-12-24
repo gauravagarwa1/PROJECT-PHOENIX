@@ -429,7 +429,8 @@ export interface NotificationItem {
     | "counselling"
     | "career"
     | "recruitment"
-    | "interview";
+    | "interview"
+    | "security";
   createdAt: string;
   read: boolean;
   actionHref?: string;
@@ -462,6 +463,17 @@ export interface AuditLogRecord {
   createdAt: string;
 }
 
+export interface PasswordResetRecord {
+  id: string;
+  accountId: string;
+  email: string;
+  tokenHash?: string;
+  expiresAt: string;
+  usedAt?: string;
+  createdAt: string;
+  deliveryMethod: "email" | "admin_assisted" | "dev_local";
+}
+
 export interface PhoenixDatabase {
   version: number;
   revision?: number;
@@ -487,6 +499,7 @@ export interface PhoenixDatabase {
   careerPrep: CareerPrepProgress[];
   notifications: NotificationItem[];
   revokedSessions?: RevokedSessionRecord[];
+  passwordResets?: PasswordResetRecord[];
   consentRecords?: ConsentRecord[];
   auditLogs?: AuditLogRecord[];
 }

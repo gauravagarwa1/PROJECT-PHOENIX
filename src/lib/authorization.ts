@@ -304,5 +304,12 @@ export function scopeDatabaseForActor(
           ? (db.consentRecords ?? []).filter((c) => c.studentId === actor.linkedProfileId)
           : [],
     auditLogs: actor.role === "admin" ? db.auditLogs ?? [] : [],
+    passwordResets:
+      actor.role === "admin"
+        ? (db.passwordResets ?? []).map(({ tokenHash: _omit, ...safe }) => {
+            void _omit;
+            return safe;
+          })
+        : [],
   };
 }
