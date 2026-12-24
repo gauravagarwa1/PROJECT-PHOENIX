@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { Search, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
@@ -12,10 +12,17 @@ import { StudentProfile } from "@/types/phoenix";
 export default function TeacherStudentsPage() {
   const { db } = usePhoenix();
   const [search, setSearch] = useState("");
+  const [classFilter, setClassFilter] = useState("all");
   const [stageFilter, setStageFilter] = useState("all");
   const [inspectStudent, setInspectStudent] = useState<StudentProfile | null>(null);
 
+  const availableClasses = useMemo(
+    () => Array.from(new Set(db.students.map((s) => s.classOrYear))),
+    [db.students]
+  );
+
   const filtered = db.students.filter((s) => {
+    if (classFilter !== "all" && s.classOrYear !== classFilter) return false;
     if (stageFilter !== "all" && s.stageId !== stageFilter) return false;
     return `${s.name} ${s.email} ${s.rollNumber ?? ""} ${s.classOrYear} ${s.section ?? ""} ${s.institution}`
       .toLowerCase()
@@ -42,6 +49,19 @@ export default function TeacherStudentsPage() {
           />
         </div>
         <select
+          aria-label="Filter students by class or year"
+          value={classFilter}
+          onChange={(e) => setClassFilter(e.target.value)}
+          className="rounded-xl border border-phoenix-200 bg-white px-3 py-2.5 text-xs font-semibold text-navy"
+        >
+          <option value="all">All Classes</option>
+          {availableClasses.map((cls) => (
+            <option key={cls} value={cls}>
+              {cls}
+            </option>
+          ))}
+        </select>
+        <select
           aria-label="Filter students by academic stage"
           value={stageFilter}
           onChange={(e) => setStageFilter(e.target.value)}
@@ -55,11 +75,12 @@ export default function TeacherStudentsPage() {
           <option value="stage_5_career_prep">Stage 5 (Career Prep)</option>
           <option value="stage_6_employment">Stage 6 (Employment)</option>
         </select>
-        {(search !== "" || stageFilter !== "all") && (
+        {(search !== "" || classFilter !== "all" || stageFilter !== "all") && (
           <button
             type="button"
             onClick={() => {
               setSearch("");
+              setClassFilter("all");
               setStageFilter("all");
             }}
             className="rounded-xl border border-phoenix-200 bg-phoenix-50 px-3 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-100"
