@@ -3,7 +3,7 @@
 import React, { useRef, useState } from "react";
 import { ApplicationStatus, ProjectWorkflowStatus } from "@/types/phoenix";
 import { AnimatedCounter, ModalShell } from "./MotionPrimitives";
-import { Download, RotateCcw, Upload, Sparkles, ShieldAlert } from "lucide-react";
+import { Download, RotateCcw, Upload, Sparkles, ShieldAlert, ShieldCheck } from "lucide-react";
 import { usePhoenix } from "@/context/PhoenixContext";
 
 export function PageHeader({
@@ -182,9 +182,18 @@ export function ConfirmDialog({
 }
 
 export function DataManagementPanel() {
-  const { exportJsonData, importJsonData, resetDemoData } = usePhoenix();
+  const {
+    exportJsonData,
+    importJsonData,
+    resetDemoData,
+    persistenceBackend,
+    session,
+  } = usePhoenix();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [confirmReset, setConfirmReset] = useState(false);
+
+  const isSupabaseLive = persistenceBackend === "supabase-postgres";
+  const canRestoreOrReset = session?.role === "admin" || !isSupabaseLive;
 
   const handleDownload = () => {
     const json = exportJsonData();
@@ -192,7 +201,7 @@ export function DataManagementPanel() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `project-phoenix-demo-data-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `project-phoenix-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -214,15 +223,26 @@ export function DataManagementPanel() {
     <div className="rounded-2xl border border-phoenix-200 bg-white p-6 shadow-card space-y-4">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className="text-base font-bold text-navy">Local Demo Data Persistence Controls</h3>
+          <h3 className="text-base font-bold text-navy">
+            {isSupabaseLive ? "Data Export & Backup Controls" : "Local Storage & Backup Controls"}
+          </h3>
           <p className="text-xs text-navy-600 mt-1 leading-relaxed">
-            This competition build stores all submissions, teacher approvals, skill updates, and recruitment workflows in browser <code className="bg-phoenix-50 px-1 rounded">localStorage</code> (not a production security boundary). An optional Supabase adapter is ready in <code className="bg-phoenix-50 px-1 rounded">src/services/supabaseAdapter.ts</code>.
+            {isSupabaseLive
+              ? "Your profile, project submissions, teacher evaluations, verified skills, and consent logs are persisted live in Supabase PostgreSQL. Export a portable JSON snapshot anytime."
+              : "Running in local fallback mode without a live database connection. Export a JSON snapshot to back up your workspace data."}
           </p>
         </div>
-        <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-semibold text-amber-800 shrink-0">
-          <ShieldAlert className="h-3.5 w-3.5" />
-          Demo Storage
-        </span>
+        {isSupabaseLive ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-xs font-semibold text-emerald-800 shrink-0">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Supabase Live
+          </span>
+        ) : (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-1 text-xs font-semibold text-amber-800 shrink-0">
+            <ShieldAlert className="h-3.5 w-3.5" />
+            Local Mode
+          </span>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-3">
@@ -232,44 +252,50 @@ export function DataManagementPanel() {
           className="inline-flex items-center gap-2 rounded-xl border border-phoenix-200 bg-phoenix-50 px-4 py-2 text-sm font-semibold text-phoenix-800 hover:bg-phoenix-100 transition"
         >
           <Download className="h-4 w-4" />
-          Export Demo JSON
+          Export JSON Snapshot
         </button>
 
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="inline-flex items-center gap-2 rounded-xl border border-phoenix-200 bg-white px-4 py-2 text-sm font-semibold text-navy-700 hover:bg-lavender-50 transition"
-        >
-          <Upload className="h-4 w-4" />
-          Import Demo JSON
-        </button>
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".json,application/json"
-          onChange={handleImportFile}
-          className="hidden"
-        />
+        {canRestoreOrReset && (
+          <>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="inline-flex items-center gap-2 rounded-xl border border-phoenix-200 bg-white px-4 py-2 text-sm font-semibold text-navy-700 hover:bg-lavender-50 transition"
+            >
+              <Upload className="h-4 w-4" />
+              Import JSON Snapshot
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportFile}
+              className="hidden"
+            />
 
-        <button
-          type="button"
-          onClick={() => setConfirmReset(true)}
-          className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100 transition"
-        >
-          <RotateCcw className="h-4 w-4" />
-          Reset Demo Data
-        </button>
+            <button
+              type="button"
+              onClick={() => setConfirmReset(true)}
+              className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2 text-sm font-semibold text-rose-700 hover:bg-rose-100 transition"
+            >
+              <RotateCcw className="h-4 w-4" />
+              Reset Demo Data
+            </button>
+          </>
+        )}
       </div>
 
-      <ConfirmDialog
-        open={confirmReset}
-        onClose={() => setConfirmReset(false)}
-        onConfirm={resetDemoData}
-        title="Reset All Demo Data?"
-        description="This restores Aarav Sharma, Class 6–Graduation profiles, Smart Water Conservation System, and all seeded projects to their initial competition state."
-        confirmLabel="Reset Data"
-        danger
-      />
+      {canRestoreOrReset && (
+        <ConfirmDialog
+          open={confirmReset}
+          onClose={() => setConfirmReset(false)}
+          onConfirm={resetDemoData}
+          title="Reset All Demo Data?"
+          description="This restores Aarav Sharma, Class 6–Graduation profiles, Smart Water Conservation System, and all seeded projects to their initial baseline state."
+          confirmLabel="Reset Data"
+          danger
+        />
+      )}
     </div>
   );
 }

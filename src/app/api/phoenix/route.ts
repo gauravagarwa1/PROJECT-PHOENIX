@@ -189,11 +189,20 @@ const operationSchema = z.discriminatedUnion("action", [
     action: z.literal("update_student_profile"),
     studentId: z.string(),
     patch: z.object({
-      bio: z.string().optional(),
-      location: z.string().optional(),
+      name: z.string().trim().min(2).max(80).optional(),
+      institution: z.string().trim().min(2).max(120).optional(),
+      classOrYear: z.string().trim().min(2).max(40).optional(),
       rollNumber: z.string().trim().max(40).optional(),
       section: z.string().trim().max(24).optional(),
-      targetCareerId: z.string().optional(),
+      stream: z
+        .enum(["Science", "Commerce", "Humanities", "Vocational", "Undecided"])
+        .optional(),
+      degree: z.string().trim().max(80).optional(),
+      specialization: z.string().trim().max(80).optional(),
+      bio: z.string().trim().max(600).optional(),
+      location: z.string().trim().max(120).optional(),
+      resumeHeadline: z.string().trim().max(160).optional(),
+      targetCareerId: z.string().trim().max(64).optional(),
       consentToRecruiterDiscovery: z.boolean().optional(),
       privateCounsellorNotes: z.string().optional(),
     }),
@@ -553,18 +562,52 @@ export async function POST(req: NextRequest) {
               ? Boolean(isVerifiedAdult && requestedConsent)
               : Boolean(isVerifiedAdult && student.consentToRecruiterDiscovery),
         };
-        if (op.patch.bio !== undefined) safePatch.bio = op.patch.bio;
-        if (op.patch.location !== undefined) safePatch.location = op.patch.location;
+        if (op.patch.name !== undefined) safePatch.name = op.patch.name;
+        if (op.patch.institution !== undefined) safePatch.institution = op.patch.institution;
+        if (op.patch.classOrYear !== undefined) safePatch.classOrYear = op.patch.classOrYear;
         if (op.patch.rollNumber !== undefined) {
           safePatch.rollNumber = op.patch.rollNumber.trim() || undefined;
         }
         if (op.patch.section !== undefined) {
           safePatch.section = op.patch.section.trim() || undefined;
         }
+        if (op.patch.stream !== undefined) safePatch.stream = op.patch.stream;
+        if (op.patch.degree !== undefined) {
+          safePatch.degree = op.patch.degree.trim() || undefined;
+        }
+        if (op.patch.specialization !== undefined) {
+          safePatch.specialization = op.patch.specialization.trim() || undefined;
+        }
+        if (op.patch.bio !== undefined) safePatch.bio = op.patch.bio;
+        if (op.patch.location !== undefined) safePatch.location = op.patch.location;
+        if (op.patch.resumeHeadline !== undefined) {
+          safePatch.resumeHeadline = op.patch.resumeHeadline.trim() || undefined;
+        }
         if (op.patch.targetCareerId !== undefined) {
-          safePatch.targetCareerId = op.patch.targetCareerId;
+          safePatch.targetCareerId = op.patch.targetCareerId.trim() || undefined;
         }
         nextDb = PhoenixRepository.updateStudentProfile(db, op.studentId, safePatch);
+
+        if (safePatch.name) {
+          nextDb = {
+            ...nextDb,
+            accounts: nextDb.accounts.map((acc) =>
+              acc.linkedProfileId === op.studentId && !acc.isDemo
+                ? { ...acc, name: safePatch.name as string }
+                : acc
+            ),
+          };
+        }
+
+        if (requestedConsent === undefined) {
+          nextDb = appendAuditLog(nextDb, {
+            actorUserId: actor.accountId,
+            actorRole: actor.role,
+            action: "STUDENT_PROFILE_UPDATED",
+            targetType: "student",
+            targetId: student.id,
+          });
+        }
 
         if (requestedConsent !== undefined) {
           const consentId = `con-${Date.now()}`;
