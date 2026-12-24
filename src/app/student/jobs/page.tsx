@@ -22,11 +22,17 @@ export default function StudentJobsPage() {
   const [coverNote, setCoverNote] = useState("");
   const [, setForceRefresh] = useState(0);
 
+  const class12PreviewStudent = db.students.find(
+    (s) => s.stageId === "stage_3_11_12" && /\b12\b/i.test(s.classOrYear)
+  );
+  const graduatePreviewStudent = db.students.find((s) => s.id === "grad-rohan");
+
   const switchToGraduatePreview = () => {
-    setActivePreviewStudentId("grad-rohan");
+    if (!graduatePreviewStudent) return;
+    setActivePreviewStudentId(graduatePreviewStudent.id);
     setForceRefresh((v) => v + 1);
     addToast({
-      title: "Previewing Graduate Candidate: Rohan Iyer",
+      title: `Previewing Graduate Candidate: ${graduatePreviewStudent.name}`,
       description: "Adult Graduation stage unlocked for Stage 6 employment testing.",
       variant: "info",
     });
@@ -37,14 +43,11 @@ export default function StudentJobsPage() {
   const myInterviews = db.interviews.filter((i) => i.candidateId === student.id);
 
   const switchToClass12Preview = () => {
-    const class12Student = db.students.find(
-      (s) => s.stageId === "stage_3_11_12" && /\b12\b/i.test(s.classOrYear)
-    );
-    if (!class12Student) return;
-    setActivePreviewStudentId(class12Student.id);
+    if (!class12PreviewStudent) return;
+    setActivePreviewStudentId(class12PreviewStudent.id);
     setForceRefresh((v) => v + 1);
     addToast({
-      title: `Previewing Class 12: ${class12Student.name}`,
+      title: `Previewing Class 12: ${class12PreviewStudent.name}`,
       description: "Class 12 Job Discovery preview unlocked.",
       variant: "info",
     });
@@ -88,22 +91,28 @@ export default function StudentJobsPage() {
               <p className="text-sm text-navy-700 leading-relaxed max-w-2xl">
                 Because <strong>{student.name}</strong> is in {student.classOrYear} (below Class 12), Job Discovery is hidden and disabled. Focus on building projects, developing verified skills, and exploring career pathways first.
               </p>
-              <div className="pt-2 flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={switchToClass12Preview}
-                  className="rounded-xl border border-phoenix-300 bg-white px-4 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-50"
-                >
-                  Preview Class 12 Job Discovery
-                </button>
-                <button
-                  type="button"
-                  onClick={switchToGraduatePreview}
-                  className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shadow-sm"
-                >
-                  Preview Stage 6 as Graduate (Rohan Iyer)
-                </button>
-              </div>
+              {(class12PreviewStudent || graduatePreviewStudent) && (
+                <div className="pt-2 flex flex-wrap gap-3">
+                  {class12PreviewStudent && (
+                    <button
+                      type="button"
+                      onClick={switchToClass12Preview}
+                      className="rounded-xl border border-phoenix-300 bg-white px-4 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-50"
+                    >
+                      Preview Class 12 Job Discovery
+                    </button>
+                  )}
+                  {graduatePreviewStudent && (
+                    <button
+                      type="button"
+                      onClick={switchToGraduatePreview}
+                      className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shadow-sm"
+                    >
+                      Preview Stage 6 as Graduate ({graduatePreviewStudent.name})
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </HoverLiftCard>
@@ -123,13 +132,15 @@ export default function StudentJobsPage() {
                   </p>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={switchToGraduatePreview}
-                className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shrink-0"
-              >
-                Preview Stage 6 as Graduate
-              </button>
+              {graduatePreviewStudent && (
+                <button
+                  type="button"
+                  onClick={switchToGraduatePreview}
+                  className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white shrink-0"
+                >
+                  Preview Stage 6 as Graduate
+                </button>
+              )}
             </div>
           ) : (
           <div className="rounded-2xl border border-phoenix-200 bg-white p-5 shadow-card flex flex-wrap items-center justify-between gap-4">
