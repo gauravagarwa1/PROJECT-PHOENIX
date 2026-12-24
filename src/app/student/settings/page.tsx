@@ -12,12 +12,19 @@ export default function StudentSettingsPage() {
   const { db, updateStudentProfile } = usePhoenix();
   const student = getActiveStudent(db);
 
+  const [rollNumber, setRollNumber] = useState(student.rollNumber ?? "");
+  const [section, setSection] = useState(student.section ?? "");
   const [bio, setBio] = useState(student.bio);
   const [location, setLocation] = useState(student.location);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    updateStudentProfile(student.id, { bio, location });
+    updateStudentProfile(student.id, {
+      rollNumber: rollNumber.trim(),
+      section: section.trim(),
+      bio,
+      location,
+    });
   };
 
   return (
@@ -43,6 +50,28 @@ export default function StudentSettingsPage() {
                 value={`${student.classOrYear} · ${student.institution}`}
                 className="w-full rounded-xl border border-phoenix-100 bg-lavender-50 px-3.5 py-2 text-xs text-navy-600"
               />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">Student ID / Roll No</label>
+                <input
+                  type="text"
+                  value={rollNumber}
+                  onChange={(e) => setRollNumber(e.target.value)}
+                  placeholder="e.g., PHX-2026-042"
+                  className="w-full rounded-xl border border-phoenix-200 px-3.5 py-2 text-sm text-navy"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-navy mb-1">Section</label>
+                <input
+                  type="text"
+                  value={section}
+                  onChange={(e) => setSection(e.target.value)}
+                  placeholder="e.g., A"
+                  className="w-full rounded-xl border border-phoenix-200 px-3.5 py-2 text-sm text-navy"
+                />
+              </div>
             </div>
             <div>
               <label className="block text-xs font-bold text-navy mb-1">Location</label>
@@ -86,6 +115,8 @@ export default function StudentSettingsPage() {
                 setActivePreviewStudentId(e.target.value);
                 const nextSt = db.students.find((s) => s.id === e.target.value);
                 if (nextSt) {
+                  setRollNumber(nextSt.rollNumber ?? "");
+                  setSection(nextSt.section ?? "");
                   setBio(nextSt.bio);
                   setLocation(nextSt.location);
                 }

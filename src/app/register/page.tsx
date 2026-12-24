@@ -48,6 +48,8 @@ const registerSchema = z
       ])
       .optional(),
     classOrYear: z.string().optional(),
+    section: z.string().trim().max(24, "Section must be 24 characters or fewer").optional(),
+    rollNumber: z.string().trim().max(40, "Student ID / Roll No must be 40 characters or fewer").optional(),
     age: z.coerce.number().min(10).max(80).optional(),
     primaryInterest: z.string().optional(),
     childEmail: z.string().optional(),
@@ -90,6 +92,8 @@ export default function RegisterPage() {
       location: "Bengaluru, India",
       stageId: "stage_2_9_10",
       classOrYear: "Class 10",
+      section: "",
+      rollNumber: "",
       age: 15,
       primaryInterest: "Technology",
       relation: "Parent",
@@ -264,7 +268,7 @@ export default function RegisterPage() {
 
             {/* Role-specific Onboarding */}
             {activeRole === "student" && (
-              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-4 gap-3">
+              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-navy mb-1">Academic Stage</label>
                   <select
@@ -306,6 +310,32 @@ export default function RegisterPage() {
                 </div>
 
                 <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Section</label>
+                  <input
+                    type="text"
+                    {...register("section")}
+                    placeholder="e.g., A, B, CS-1"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                  {errors.section && (
+                    <p className="text-[11px] text-rose-600 mt-1">{errors.section.message}</p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">Student ID / Roll No</label>
+                  <input
+                    type="text"
+                    {...register("rollNumber")}
+                    placeholder="e.g., PHX-2026-042 / Roll 14"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                  {errors.rollNumber && (
+                    <p className="text-[11px] text-rose-600 mt-1">{errors.rollNumber.message}</p>
+                  )}
+                </div>
+
+                <div>
                   <label className="block text-xs font-bold text-navy mb-1">Age</label>
                   <input
                     type="number"
@@ -331,7 +361,7 @@ export default function RegisterPage() {
                   </select>
                 </div>
 
-                <div className="sm:col-span-4 text-[11px] text-navy-600 flex items-center gap-1.5">
+                <div className="sm:col-span-3 text-[11px] text-navy-600 flex items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0" />
                   <span>
                     {activeStage === "stage_4_graduation" || activeStage === "stage_5_career_prep"

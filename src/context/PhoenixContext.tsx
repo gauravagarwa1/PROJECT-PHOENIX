@@ -35,7 +35,9 @@ export interface RegisterPayload {
   institution?: string;
   location?: string;
   adminInviteCode?: string;
+  rollNumber?: string;
   classOrYear?: string;
+  section?: string;
   stageId?: AcademicStageId;
   age?: number;
   primaryInterest?: string;

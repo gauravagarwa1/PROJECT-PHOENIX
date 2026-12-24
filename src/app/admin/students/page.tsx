@@ -34,7 +34,7 @@ export default function AdminStudentsPage() {
         return false;
       }
       if (q) {
-        const hay = `${st.name} ${st.email} ${st.classOrYear} ${st.institution}`.toLowerCase();
+        const hay = `${st.name} ${st.email} ${st.rollNumber ?? ""} ${st.classOrYear} ${st.section ?? ""} ${st.institution}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -46,7 +46,9 @@ export default function AdminStudentsPage() {
 
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [rollNumber, setRollNumber] = useState("");
   const [classOrYear, setClassOrYear] = useState("Class 9");
+  const [section, setSection] = useState("");
   const [stageId, setStageId] = useState<AcademicStageId>("stage_2_9_10");
   const [age, setAge] = useState(14);
 
@@ -56,7 +58,9 @@ export default function AdminStudentsPage() {
     addStudentRecord({
       name,
       email,
+      ...(rollNumber.trim() ? { rollNumber: rollNumber.trim() } : {}),
       classOrYear,
+      ...(section.trim() ? { section: section.trim() } : {}),
       stageId,
       age,
       isAdultEligibleForRecruitment: isAdult && age >= 18,
@@ -75,6 +79,8 @@ export default function AdminStudentsPage() {
     });
     setName("");
     setEmail("");
+    setRollNumber("");
+    setSection("");
     setOpenAdd(false);
   };
 
@@ -111,7 +117,7 @@ export default function AdminStudentsPage() {
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Name, email, class (e.g. Class 10), or institution..."
+                placeholder="Name, email, roll no, class, section, or institution..."
                 className="w-full rounded-xl border border-phoenix-200 bg-lavender-50/40 pl-8 pr-3 py-2 text-xs text-navy focus:outline-none focus:ring-2 focus:ring-phoenix-500"
               />
             </div>
@@ -214,7 +220,8 @@ export default function AdminStudentsPage() {
             <thead className="bg-lavender-50 border-b border-phoenix-100 text-navy-600 uppercase">
               <tr>
                 <th className="px-4 py-3">Student</th>
-                <th className="px-4 py-3">Class / Year</th>
+                <th className="px-4 py-3">ID / Roll No</th>
+                <th className="px-4 py-3">Class &amp; Section</th>
                 <th className="px-4 py-3">Institution</th>
                 <th className="px-4 py-3">Completed</th>
                 <th className="px-4 py-3">Progress</th>
@@ -228,7 +235,17 @@ export default function AdminStudentsPage() {
                     {st.name}
                     <div className="text-[11px] font-normal text-navy-500">{st.email}</div>
                   </td>
-                  <td className="px-4 py-3">{st.classOrYear}</td>
+                  <td className="px-4 py-3 font-mono text-[11px] text-navy-700">
+                    {st.rollNumber || "—"}
+                  </td>
+                  <td className="px-4 py-3">
+                    {st.classOrYear}
+                    {st.section ? (
+                      <span className="ml-1.5 rounded bg-lavender-100 px-1.5 py-0.5 text-[10px] font-semibold text-phoenix-800">
+                        Sec {st.section}
+                      </span>
+                    ) : null}
+                  </td>
                   <td className="px-4 py-3 text-navy-600">{st.institution}</td>
                   <td className="px-4 py-3 font-semibold">{st.completedProjectsCount}</td>
                   <td className="px-4 py-3 font-bold text-phoenix-700">{st.overallProgress}%</td>
@@ -260,6 +277,16 @@ export default function AdminStudentsPage() {
           <div>
             <label className="block font-bold text-navy mb-1">Email</label>
             <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block font-bold text-navy mb-1">Student ID / Roll No</label>
+              <input value={rollNumber} onChange={(e) => setRollNumber(e.target.value)} placeholder="e.g., PHX-104" className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
+            </div>
+            <div>
+              <label className="block font-bold text-navy mb-1">Section</label>
+              <input value={section} onChange={(e) => setSection(e.target.value)} placeholder="e.g., A" className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
+            </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>

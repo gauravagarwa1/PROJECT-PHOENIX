@@ -90,8 +90,9 @@ const customProjectSchema = z.object({
 const addStudentSchema = z.object({
   name: z.string().min(2),
   email: z.string().email(),
+  rollNumber: z.string().trim().max(40).optional(),
   classOrYear: z.string().min(2),
-  section: z.string().optional(),
+  section: z.string().trim().max(24).optional(),
   stageId: stageIdEnum,
   age: z.number().int().min(10).max(100),
   isAdultEligibleForRecruitment: z.boolean(),
@@ -190,6 +191,8 @@ const operationSchema = z.discriminatedUnion("action", [
     patch: z.object({
       bio: z.string().optional(),
       location: z.string().optional(),
+      rollNumber: z.string().trim().max(40).optional(),
+      section: z.string().trim().max(24).optional(),
       targetCareerId: z.string().optional(),
       consentToRecruiterDiscovery: z.boolean().optional(),
       privateCounsellorNotes: z.string().optional(),
@@ -544,15 +547,23 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        const safePatch = {
-          bio: op.patch.bio,
-          location: op.patch.location,
-          targetCareerId: op.patch.targetCareerId,
+        const safePatch: Partial<StudentProfile> = {
           consentToRecruiterDiscovery:
             requestedConsent !== undefined
               ? Boolean(isVerifiedAdult && requestedConsent)
               : Boolean(isVerifiedAdult && student.consentToRecruiterDiscovery),
         };
+        if (op.patch.bio !== undefined) safePatch.bio = op.patch.bio;
+        if (op.patch.location !== undefined) safePatch.location = op.patch.location;
+        if (op.patch.rollNumber !== undefined) {
+          safePatch.rollNumber = op.patch.rollNumber.trim() || undefined;
+        }
+        if (op.patch.section !== undefined) {
+          safePatch.section = op.patch.section.trim() || undefined;
+        }
+        if (op.patch.targetCareerId !== undefined) {
+          safePatch.targetCareerId = op.patch.targetCareerId;
+        }
         nextDb = PhoenixRepository.updateStudentProfile(db, op.studentId, safePatch);
 
         if (requestedConsent !== undefined) {

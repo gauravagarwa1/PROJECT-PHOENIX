@@ -86,7 +86,7 @@ export default function StudentOverviewPage() {
   return (
     <PortalShell role="student">
       <PageHeader
-        badge={`${student.classOrYear} · ${student.institution}`}
+        badge={`${student.classOrYear}${student.section ? ` · Sec ${student.section}` : ""}${student.rollNumber ? ` · ID: ${student.rollNumber}` : ""} · ${student.institution}`}
         title={`Welcome back, ${student.name}`}
         description={student.bio}
         actions={

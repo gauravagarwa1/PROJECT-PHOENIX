@@ -32,7 +32,9 @@ const registerSchema = z.object({
   institution: z.string().min(2).optional(),
   location: z.string().optional(),
   adminInviteCode: z.string().optional(),
+  rollNumber: z.string().trim().max(40).optional(),
   classOrYear: z.string().optional(),
+  section: z.string().trim().max(24).optional(),
   stageId: z
     .enum([
       "stage_1_6_8",
@@ -153,6 +155,8 @@ export async function POST(req: NextRequest) {
         stage === "stage_6_employment";
       const isAdultEligible = isAdultStage && age >= 18;
       const classOrYear = input.classOrYear?.trim() || defaultClassForStage(stage);
+      const rollNumber = input.rollNumber?.trim() || undefined;
+      const section = input.section?.trim() || undefined;
       const interestDomain = (input.primaryInterest || "Technology") as DomainName;
       linkedProfileId = `stu-${idSuffix}`;
       title = `${classOrYear} Learner`;
@@ -161,7 +165,9 @@ export async function POST(req: NextRequest) {
         id: linkedProfileId,
         name: input.name.trim(),
         email: emailNorm,
+        ...(rollNumber ? { rollNumber } : {}),
         classOrYear,
+        ...(section ? { section } : {}),
         stageId: stage,
         age,
         isAdultEligibleForRecruitment: isAdultEligible,

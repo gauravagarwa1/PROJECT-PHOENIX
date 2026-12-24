@@ -26,12 +26,14 @@ export async function GET(req: NextRequest) {
     ({
       privateCounsellorNotes: _omitted,
       email: _email,
+      rollNumber: _rollNumber,
       parentId: _parent,
       guidanceReason: _guidance,
       ...safeProfile
     }) => {
       void _omitted;
       void _email;
+      void _rollNumber;
       void _parent;
       void _guidance;
       return safeProfile;

@@ -218,6 +218,7 @@ export interface StudentProfile {
   id: string;
   name: string;
   email: string;
+  rollNumber?: string;
   classOrYear: string; // e.g. "Class 10", "Class 6", "B.Tech Year 4"
   section?: string;
   stageId: AcademicStageId;

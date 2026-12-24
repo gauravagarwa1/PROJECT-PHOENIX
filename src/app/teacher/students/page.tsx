@@ -17,7 +17,7 @@ export default function TeacherStudentsPage() {
 
   const filtered = db.students.filter((s) => {
     if (stageFilter !== "all" && s.stageId !== stageFilter) return false;
-    return `${s.name} ${s.email} ${s.classOrYear} ${s.institution}`
+    return `${s.name} ${s.email} ${s.rollNumber ?? ""} ${s.classOrYear} ${s.section ?? ""} ${s.institution}`
       .toLowerCase()
       .includes(search.toLowerCase());
   });
@@ -83,7 +83,9 @@ export default function TeacherStudentsPage() {
               <div>
                 <h3 className="text-base font-bold text-navy">{st.name}</h3>
                 <p className="text-xs font-semibold text-phoenix-700">
-                  {st.classOrYear} · {st.institution}
+                  {st.classOrYear}
+                  {st.section ? ` · Sec ${st.section}` : ""}
+                  {st.rollNumber ? ` · Roll ${st.rollNumber}` : ""} · {st.institution}
                 </p>
               </div>
               <Users className="h-4 w-4 text-phoenix-600" />
@@ -124,7 +126,7 @@ export default function TeacherStudentsPage() {
         open={Boolean(inspectStudent)}
         onClose={() => setInspectStudent(null)}
         title={inspectStudent?.name ?? ""}
-        subtitle={`${inspectStudent?.classOrYear} · ${inspectStudent?.institution}`}
+        subtitle={`${inspectStudent?.classOrYear ?? ""}${inspectStudent?.section ? ` · Sec ${inspectStudent.section}` : ""}${inspectStudent?.rollNumber ? ` · ID: ${inspectStudent.rollNumber}` : ""} · ${inspectStudent?.institution ?? ""}`}
         maxWidth="max-w-2xl"
       >
         {inspectStudent && (
