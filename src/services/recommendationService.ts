@@ -53,11 +53,23 @@ export function computeCareerRecommendations(
   student: StudentProfile,
   careers: CareerPathway[]
 ): CareerRecommendationResult[] {
+  const hasAnyEvidence = student.skills.length > 0 || student.interests.length > 0;
   const skillMap = new Map(student.skills.map((s) => [s.name.toLowerCase(), s.level]));
   const interestMap = new Map(student.interests.map((i) => [i.domain.toLowerCase(), i.score]));
 
   return careers
     .map((career) => {
+      if (!hasAnyEvidence) {
+        return {
+          career,
+          matchPercentage: 0,
+          matchedSkills: [],
+          missingOrLowSkills: career.requiredSkills.map((r) => r.name),
+          explanation:
+            "Complete your first project to generate verified skills and personalized career match percentages.",
+        };
+      }
+
       let skillScoreSum = 0;
       const matchedSkills: string[] = [];
       const missingOrLowSkills: string[] = [];

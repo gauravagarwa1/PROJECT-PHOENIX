@@ -361,3 +361,129 @@ describe("Parent-Teacher Messaging Isolation", () => {
     expect(studentScoped.parentTeacherMessages).toEqual([]);
   });
 });
+
+describe("Clean-Slate New Account Isolation", () => {
+  it("isolates newly registered non-demo accounts from demo students, teachers, jobs, and notifications", () => {
+    const base = createSeedDatabase();
+    const newStudentId = "stu-1799000000000-new1";
+    const newAdminId = "adm-1799000000001-new2";
+    const newRecruiterId = "rec-1799000000002-new3";
+
+    const db = {
+      ...base,
+      accounts: [
+        {
+          id: "acc-new-student",
+          email: "new.student@school.edu",
+          isDemo: false,
+          isActive: true,
+          role: "student" as const,
+          name: "New Student",
+          title: "Class 10 Learner",
+          avatarInitials: "NS",
+          linkedProfileId: newStudentId,
+          institution: "Fresh Academy",
+        },
+        {
+          id: "acc-new-admin",
+          email: "new.admin@fresh.edu",
+          isDemo: false,
+          isActive: true,
+          role: "admin" as const,
+          name: "New Admin",
+          title: "Institution Administrator",
+          avatarInitials: "NA",
+          linkedProfileId: newAdminId,
+          institution: "Fresh Academy",
+        },
+        {
+          id: "acc-new-recruiter",
+          email: "hr@newco.io",
+          isDemo: false,
+          isActive: true,
+          role: "recruiter" as const,
+          name: "New Recruiter",
+          title: "Talent Lead · NewCo",
+          avatarInitials: "NR",
+          linkedProfileId: newRecruiterId,
+          institution: "NewCo",
+        },
+        ...base.accounts,
+      ],
+      students: [
+        {
+          id: newStudentId,
+          name: "New Student",
+          email: "new.student@school.edu",
+          classOrYear: "Class 10",
+          stageId: "stage_2_9_10" as const,
+          age: 15,
+          isAdultEligibleForRecruitment: false,
+          consentToRecruiterDiscovery: false,
+          institution: "Fresh Academy",
+          bio: "",
+          location: "India",
+          teacherIds: [],
+          interests: [],
+          skills: [],
+          completedProjectsCount: 0,
+          overallProgress: 0,
+          streakDays: 0,
+          badges: [],
+          timeline: [],
+        },
+        ...base.students,
+      ],
+    };
+
+    const studentScoped = scopeDatabaseForActor(db, {
+      jti: "j-new-stu",
+      accountId: "acc-new-student",
+      role: "student",
+      email: "new.student@school.edu",
+      name: "New Student",
+      linkedProfileId: newStudentId,
+      isDemo: false,
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(studentScoped.students).toHaveLength(1);
+    expect(studentScoped.students[0].overallProgress).toBe(0);
+    expect(studentScoped.teachers).toEqual([]);
+    expect(studentScoped.counsellors).toEqual([]);
+    expect(studentScoped.studentProjects).toEqual([]);
+    expect(studentScoped.notifications).toEqual([]);
+
+    const adminScoped = scopeDatabaseForActor(db, {
+      jti: "j-new-adm",
+      accountId: "acc-new-admin",
+      role: "admin",
+      email: "new.admin@fresh.edu",
+      name: "New Admin",
+      linkedProfileId: newAdminId,
+      isDemo: false,
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(adminScoped.students.some((s) => s.id === "stu-aarav")).toBe(false);
+    expect(adminScoped.teachers).toEqual([]);
+    expect(adminScoped.jobs).toEqual([]);
+    expect(adminScoped.applications).toEqual([]);
+
+    const recruiterScoped = scopeDatabaseForActor(db, {
+      jti: "j-new-rec",
+      accountId: "acc-new-recruiter",
+      role: "recruiter",
+      email: "hr@newco.io",
+      name: "New Recruiter",
+      linkedProfileId: newRecruiterId,
+      isDemo: false,
+      iat: 1,
+      exp: 9999999999,
+    });
+    expect(recruiterScoped.students).toEqual([]);
+    expect(recruiterScoped.jobs).toEqual([]);
+    expect(recruiterScoped.applications).toEqual([]);
+    expect(recruiterScoped.interviews).toEqual([]);
+  });
+});

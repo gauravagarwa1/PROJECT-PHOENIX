@@ -27,12 +27,20 @@ export default function StudentSkillGapPage() {
   const defaultCareerId =
     db.careers.find((c) => c.id === "career-data-analyst")?.id ??
     student.targetCareerId ??
-    db.careers[0].id;
+    db.careers[0]?.id ??
+    "";
 
   const [selectedCareerId, setSelectedCareerId] = useState<string>(defaultCareerId);
 
   const career =
     db.careers.find((c) => c.id === selectedCareerId) ?? db.careers[0];
+  if (!career) {
+    return (
+      <PortalShell role="student">
+        <PageHeader badge="Skill Gap Analysis" title="Skill Gap Analysis" description="Career benchmarks are loading." />
+      </PortalShell>
+    );
+  }
   const report = computeSkillGapReport(student, career);
 
   const chartData = report.items.map((item) => ({

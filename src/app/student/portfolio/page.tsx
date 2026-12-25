@@ -54,7 +54,7 @@ export default function StudentPortfolioPage() {
           </div>
           <h2 className="text-2xl font-extrabold font-display">{student.name}</h2>
           <p className="text-sm text-phoenix-100 leading-relaxed">
-            {student.resumeHeadline ?? student.bio}
+            {student.resumeHeadline || student.bio || "No portfolio summary added yet."}
           </p>
         </div>
         <div className="md:col-span-4 grid grid-cols-2 gap-3 text-center">
@@ -75,6 +75,11 @@ export default function StudentPortfolioPage() {
           <FileCheck2 className="h-4 w-4 text-phoenix-600" />
           Teacher-Verified Project Evidence ({approvedProjects.length})
         </h3>
+        {approvedProjects.length === 0 ? (
+          <HoverLiftCard className="p-6 text-center text-xs text-navy-600">
+            No teacher-verified projects in your portfolio yet.
+          </HoverLiftCard>
+        ) : (
         <div className="grid md:grid-cols-2 gap-5">
           {approvedProjects.map((sp) => {
             const p = db.projects.find((proj) => proj.id === sp.projectId);
@@ -120,6 +125,7 @@ export default function StudentPortfolioPage() {
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Certificates */}
@@ -128,6 +134,11 @@ export default function StudentPortfolioPage() {
           <Award className="h-4 w-4 text-phoenix-600" />
           Credentials & Badges ({myCerts.length})
         </h3>
+        {myCerts.length === 0 ? (
+          <HoverLiftCard className="p-6 text-center text-xs text-navy-600">
+            No credentials or badges earned yet.
+          </HoverLiftCard>
+        ) : (
         <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {myCerts.map((c) => (
             <HoverLiftCard key={c.id} className="p-4 space-y-2">
@@ -141,6 +152,7 @@ export default function StudentPortfolioPage() {
             </HoverLiftCard>
           ))}
         </div>
+        )}
       </section>
     </PortalShell>
   );

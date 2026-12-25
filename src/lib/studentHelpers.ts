@@ -24,6 +24,7 @@ export function getActiveStudent(
   if (activeSession?.role === "student") {
     const own = db.students.find((s) => s.id === activeSession.linkedProfileId);
     if (own) return own;
+    if (!activeSession.isDemo) return db.students[0];
   }
   return db.students.find((s) => s.id === "stu-aarav") ?? db.students[0];
 }

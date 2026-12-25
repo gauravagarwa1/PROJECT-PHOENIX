@@ -173,47 +173,19 @@ export async function POST(req: NextRequest) {
         isAdultEligibleForRecruitment: isAdultEligible,
         consentToRecruiterDiscovery: false,
         institution,
-        bio: `Joined Project Phoenix (${classOrYear}) to explore ${interestDomain} through hands-on projects.`,
+        bio: "",
         location,
-        teacherIds: [db.teachers[0]?.id ?? "tea-meera"],
-        counsellorId: db.counsellors[0]?.id ?? "cou-kavita",
-        interests: [
-          { domain: interestDomain, score: 80, projectsCompleted: 0, trend: "emerging" },
-          { domain: "Science", score: 68, projectsCompleted: 0, trend: "steady" },
-          { domain: "Design", score: 64, projectsCompleted: 0, trend: "steady" },
-        ],
-        skills: [
-          {
-            name: "Critical Thinking",
-            category: "Analytical",
-            level: 65,
-            verifiedCount: 0,
-            lastUpdated: now.slice(0, 10),
-          },
-          {
-            name: "Technical Documentation",
-            category: "Communication",
-            level: 60,
-            verifiedCount: 0,
-            lastUpdated: now.slice(0, 10),
-          },
-        ],
+        teacherIds: [],
+        interests: [],
+        skills: [],
         completedProjectsCount: 0,
-        overallProgress: 12,
-        streakDays: 1,
-        badges: ["Phoenix Member"],
-        timeline: [
-          {
-            id: `tl-${idSuffix}`,
-            date: now.slice(0, 10),
-            stageId: stage,
-            title: "Joined Project Phoenix Ecosystem",
-            description: `Created real-time learner profile in ${classOrYear} at ${institution}.`,
-            type: "assessment",
-          },
-        ],
+        overallProgress: 0,
+        streakDays: 0,
+        badges: [],
+        timeline: [],
         needsGuidance: false,
       };
+      void interestDomain;
       nextDb.students = [newStudent, ...db.students];
     } else if (input.role === "teacher") {
       linkedProfileId = `tea-${idSuffix}`;
@@ -224,9 +196,9 @@ export async function POST(req: NextRequest) {
           name: input.name.trim(),
           email: emailNorm,
           department: "Interdisciplinary Projects",
-          classesHandled: ["Class 8-A", "Class 10-A"],
+          classesHandled: [],
           institution,
-          bio: "Educator guiding project-based learning and verifying student skills.",
+          bio: "",
         },
         ...db.teachers,
       ];
@@ -319,20 +291,6 @@ export async function POST(req: NextRequest) {
     };
 
     nextDb.accounts = [newAccount, ...db.accounts];
-    nextDb.notifications = [
-      {
-        id: `notif-${idSuffix}`,
-        recipientRole: newAccount.role,
-        recipientProfileId: linkedProfileId,
-        title: `Welcome to Project Phoenix, ${newAccount.name}!`,
-        message: `Your ${newAccount.role} account is active and verified.`,
-        category: "career",
-        createdAt: now,
-        read: false,
-        actionHref: `/${newAccount.role}`,
-      },
-      ...db.notifications,
-    ];
 
     const auditedDb = appendAuditLog(nextDb, {
       actorUserId: accountId,

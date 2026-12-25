@@ -12,7 +12,7 @@ import {
   YAxis,
 } from "recharts";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -34,6 +34,13 @@ export default function StudentInterestsPage() {
         description="Tracks which professional domains naturally energize you across completed projects and explorations."
       />
 
+      {student.interests.length === 0 ? (
+        <EmptyState
+          icon={<Compass className="h-6 w-6" />}
+          title="No interests tracked yet"
+          description="Start and complete projects across domains to build your real interest affinity profile."
+        />
+      ) : (
       <div className="grid lg:grid-cols-12 gap-6">
         <HoverLiftCard className="lg:col-span-7 p-6 space-y-4">
           <h2 className="text-base font-bold text-navy flex items-center gap-2">
@@ -72,6 +79,7 @@ export default function StudentInterestsPage() {
           ))}
         </div>
       </div>
+      )}
     </PortalShell>
   );
 }

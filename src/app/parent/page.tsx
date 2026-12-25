@@ -77,9 +77,9 @@ export default function ParentOverviewPage() {
         <StaggerItem>
           <MetricCard
             label="Top Interest"
-            value={child.interests[0]?.score ?? 85}
+            value={child.interests[0]?.score ?? 0}
             suffix="%"
-            sublabel={child.interests[0]?.domain ?? "Technology"}
+            sublabel={child.interests[0]?.domain ?? "No interests recorded yet"}
             icon={<Compass className="h-5 w-5" />}
             accent="amber"
           />
@@ -95,27 +95,33 @@ export default function ParentOverviewPage() {
             </Link>
           </div>
           <div className="space-y-3">
-            {approved.slice(0, 4).map((sp) => {
-              const pr = db.projects.find((p) => p.id === sp.projectId);
-              return (
-                <div key={sp.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-4 space-y-1.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-sm font-bold text-navy">{pr?.title}</p>
-                    <ProjectStatusBadge status={sp.status} />
-                  </div>
-                  <p className="text-xs text-navy-600">
-                    {pr?.domain} · Verified Score:{" "}
-                    <strong>{sp.teacherReview?.finalScore ?? "—"}/100</strong>
-                  </p>
-                  {sp.teacherReview && (
-                    <p className="text-xs text-navy-700 italic">
-                      <MessageSquareHeart className="h-3.5 w-3.5 inline mr-1 text-phoenix-600" />
-                      &ldquo;{sp.teacherReview.feedback}&rdquo;
+            {approved.length === 0 ? (
+              <p className="text-xs text-navy-500 py-4 text-center">
+                No verified project milestones yet.
+              </p>
+            ) : (
+              approved.slice(0, 4).map((sp) => {
+                const pr = db.projects.find((p) => p.id === sp.projectId);
+                return (
+                  <div key={sp.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-4 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-bold text-navy">{pr?.title}</p>
+                      <ProjectStatusBadge status={sp.status} />
+                    </div>
+                    <p className="text-xs text-navy-600">
+                      {pr?.domain} · Verified Score:{" "}
+                      <strong>{sp.teacherReview?.finalScore ?? "—"}/100</strong>
                     </p>
-                  )}
-                </div>
-              );
-            })}
+                    {sp.teacherReview && (
+                      <p className="text-xs text-navy-700 italic">
+                        <MessageSquareHeart className="h-3.5 w-3.5 inline mr-1 text-phoenix-600" />
+                        &ldquo;{sp.teacherReview.feedback}&rdquo;
+                      </p>
+                    )}
+                  </div>
+                );
+              })
+            )}
           </div>
         </HoverLiftCard>
 
@@ -125,13 +131,17 @@ export default function ParentOverviewPage() {
               <Award className="h-4 w-4 text-phoenix-600" />
               Earned Badges
             </h2>
-            <div className="flex flex-wrap gap-2">
-              {child.badges.map((b) => (
-                <span key={b} className="rounded-full bg-phoenix-100 px-3 py-1 text-xs font-bold text-phoenix-800">
-                  ★ {b}
-                </span>
-              ))}
-            </div>
+            {child.badges.length === 0 ? (
+              <p className="text-xs text-navy-500">No badges earned yet.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {child.badges.map((b) => (
+                  <span key={b} className="rounded-full bg-phoenix-100 px-3 py-1 text-xs font-bold text-phoenix-800">
+                    ★ {b}
+                  </span>
+                ))}
+              </div>
+            )}
           </HoverLiftCard>
 
           <div className="rounded-2xl border border-phoenix-200 bg-white p-5 shadow-card flex items-start gap-3">

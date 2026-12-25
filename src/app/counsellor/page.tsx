@@ -79,15 +79,21 @@ export default function CounsellorOverviewPage() {
             </Link>
           </div>
           <div className="space-y-3">
-            {needsGuidance.map((st) => (
-              <div key={st.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-4 space-y-1">
-                <div className="flex justify-between text-sm font-bold text-navy">
-                  <span>{st.name}</span>
-                  <span className="text-xs text-phoenix-700">{st.classOrYear}</span>
+            {needsGuidance.length === 0 ? (
+              <p className="text-xs text-navy-500 py-4 text-center">
+                No students currently assigned or flagged for guidance.
+              </p>
+            ) : (
+              needsGuidance.map((st) => (
+                <div key={st.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-4 space-y-1">
+                  <div className="flex justify-between text-sm font-bold text-navy">
+                    <span>{st.name}</span>
+                    <span className="text-xs text-phoenix-700">{st.classOrYear}</span>
+                  </div>
+                  <p className="text-xs text-navy-600">{st.guidanceReason}</p>
                 </div>
-                <p className="text-xs text-navy-600">{st.guidanceReason}</p>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         </HoverLiftCard>
 
@@ -99,23 +105,29 @@ export default function CounsellorOverviewPage() {
             </Link>
           </div>
           <div className="space-y-3">
-            {db.guidanceMeetings.map((gm) => {
-              const st = db.students.find((s) => s.id === gm.studentId);
-              return (
-                <div key={gm.id} className="rounded-xl border border-phoenix-100 bg-white p-4 space-y-1">
-                  <div className="flex items-center justify-between">
-                    <p className="text-sm font-bold text-navy">{gm.title}</p>
-                    <span className="rounded-full bg-phoenix-100 px-2.5 py-0.5 text-[10px] font-bold text-phoenix-800 uppercase">
-                      {gm.status}
-                    </span>
+            {db.guidanceMeetings.length === 0 ? (
+              <p className="text-xs text-navy-500 py-4 text-center">
+                No guidance meetings scheduled yet.
+              </p>
+            ) : (
+              db.guidanceMeetings.map((gm) => {
+                const st = db.students.find((s) => s.id === gm.studentId);
+                return (
+                  <div key={gm.id} className="rounded-xl border border-phoenix-100 bg-white p-4 space-y-1">
+                    <div className="flex items-center justify-between">
+                      <p className="text-sm font-bold text-navy">{gm.title}</p>
+                      <span className="rounded-full bg-phoenix-100 px-2.5 py-0.5 text-[10px] font-bold text-phoenix-800 uppercase">
+                        {gm.status}
+                      </span>
+                    </div>
+                    <p className="text-xs text-navy-600">
+                      {st?.name} · {gm.scheduledDate.slice(0, 10)}
+                    </p>
+                    <p className="text-xs text-navy-500">{gm.focusArea}</p>
                   </div>
-                  <p className="text-xs text-navy-600">
-                    {st?.name} · {gm.scheduledDate.slice(0, 10)}
-                  </p>
-                  <p className="text-xs text-navy-500">{gm.focusArea}</p>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </HoverLiftCard>
       </div>

@@ -19,15 +19,16 @@ import { usePhoenix } from "@/context/PhoenixContext";
 import { computeCandidateJobMatch, getEligibleRecruiterCandidates } from "@/services/recommendationService";
 
 export default function RecruiterOverviewPage() {
-  const { db } = usePhoenix();
+  const { db, session } = usePhoenix();
   const eligibleCandidates = getEligibleRecruiterCandidates(db.students);
   const openJobs = db.jobs.filter((j) => j.status === "open");
   const primaryJob = openJobs[0] ?? db.jobs[0];
+  const companyLabel = db.companies[0]?.name ?? session?.name ?? "Consent-First Talent Network";
 
   const matchChartData = eligibleCandidates.map((cand) => {
     const match = primaryJob
       ? computeCandidateJobMatch(cand, primaryJob, db.studentProjects)
-      : { matchScore: 80 };
+      : { matchScore: 0 };
     return {
       name: cand.name.split(" ")[0],
       matchScore: match.matchScore,
@@ -37,7 +38,7 @@ export default function RecruiterOverviewPage() {
   return (
     <PortalShell role="recruiter">
       <PageHeader
-        badge="NovaPay Labs · Consent-First Talent Network"
+        badge={`${companyLabel} · Consent-First Talent Network`}
         title="Company & Recruiter Overview"
         description="Discover consenting adult graduation candidates backed by verified project evidence—never unverified resume claims or school-age profiles."
         actions={
@@ -89,19 +90,25 @@ export default function RecruiterOverviewPage() {
       <div className="grid lg:grid-cols-12 gap-6">
         <HoverLiftCard className="lg:col-span-6 p-6 space-y-3">
           <h2 className="text-base font-bold text-navy">
-            Skill Match Distribution ({primaryJob?.title ?? "Open Role"})
+            Skill Match Distribution ({primaryJob?.title ?? "No Open Roles"})
           </h2>
-          <div className="h-64 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={matchChartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
-                <XAxis dataKey="name" tick={{ fontSize: 11 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="matchScore" name="Skill Match %" fill="#6D28D9" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {matchChartData.length === 0 ? (
+            <div className="h-64 flex items-center justify-center text-xs text-navy-500">
+              No consenting adult candidates or open roles available yet.
+            </div>
+          ) : (
+            <div className="h-64 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={matchChartData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
+                  <XAxis dataKey="name" tick={{ fontSize: 11 }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="matchScore" name="Skill Match %" fill="#6D28D9" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </HoverLiftCard>
 
         <HoverLiftCard className="lg:col-span-6 p-6 space-y-4">
@@ -112,24 +119,30 @@ export default function RecruiterOverviewPage() {
             </Link>
           </div>
           <div className="space-y-3">
-            {db.applications.map((app) => {
-              const cand = eligibleCandidates.find((c) => c.id === app.candidateId);
-              const job = db.jobs.find((j) => j.id === app.jobId);
-              if (!cand) return null;
-              return (
-                <div key={app.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-3.5 flex items-center justify-between gap-2">
-                  <div>
-                    <Link href={`/recruiter/candidates/${cand.id}`} className="text-sm font-bold text-navy hover:text-phoenix-700">
-                      {cand.name}
-                    </Link>
-                    <p className="text-xs text-navy-600">
-                      {job?.title} · <strong>{app.matchScore}% match</strong>
-                    </p>
+            {db.applications.length === 0 ? (
+              <p className="text-xs text-navy-500 py-6 text-center">
+                No job applications received yet.
+              </p>
+            ) : (
+              db.applications.map((app) => {
+                const cand = eligibleCandidates.find((c) => c.id === app.candidateId);
+                const job = db.jobs.find((j) => j.id === app.jobId);
+                if (!cand) return null;
+                return (
+                  <div key={app.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-3.5 flex items-center justify-between gap-2">
+                    <div>
+                      <Link href={`/recruiter/candidates/${cand.id}`} className="text-sm font-bold text-navy hover:text-phoenix-700">
+                        {cand.name}
+                      </Link>
+                      <p className="text-xs text-navy-600">
+                        {job?.title} · <strong>{app.matchScore}% match</strong>
+                      </p>
+                    </div>
+                    <ApplicationStatusBadge status={app.status} />
                   </div>
-                  <ApplicationStatusBadge status={app.status} />
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </HoverLiftCard>
       </div>

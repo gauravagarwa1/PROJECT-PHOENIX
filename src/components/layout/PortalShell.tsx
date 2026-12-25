@@ -529,15 +529,21 @@ export function PortalShell({
 
         {/* Page Content with subtle transition */}
         <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
-          <motion.div
-            key={pathname}
-            initial={reduce ? { opacity: 1 } : { opacity: 0.92 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.1 }}
-            className="space-y-6"
-          >
-            {children}
-          </motion.div>
+          {!isHydrated ? (
+            <div className="rounded-2xl border border-phoenix-100 bg-white p-10 text-center text-xs font-semibold text-navy-500">
+              Loading your Project Phoenix workspace...
+            </div>
+          ) : (
+            <motion.div
+              key={pathname}
+              initial={reduce ? { opacity: 1 } : { opacity: 0.92 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.1 }}
+              className="space-y-6"
+            >
+              {children}
+            </motion.div>
+          )}
         </main>
       </div>
     </div>

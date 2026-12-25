@@ -18,15 +18,18 @@ import { HoverLiftCard, StaggerGrid, StaggerItem } from "@/components/ui/MotionP
 import { usePhoenix } from "@/context/PhoenixContext";
 
 export default function AdminOverviewPage() {
-  const { db } = usePhoenix();
+  const { db, session } = usePhoenix();
 
   const totalCompleted = db.students.reduce((sum, s) => sum + s.completedProjectsCount, 0);
   const pendingSubs = db.studentProjects.filter(
     (sp) => sp.status === "ai_evaluated" || sp.status === "submitted"
   ).length;
-  const avgEngagement = Math.round(
-    db.students.reduce((sum, s) => sum + s.overallProgress, 0) / Math.max(1, db.students.length)
-  );
+  const avgEngagement =
+    db.students.length > 0
+      ? Math.round(
+          db.students.reduce((sum, s) => sum + s.overallProgress, 0) / db.students.length
+        )
+      : 0;
 
   const classPerformance = db.students.map((s) => ({
     label: `${s.classOrYear}`,
@@ -48,7 +51,11 @@ export default function AdminOverviewPage() {
   return (
     <PortalShell role="admin">
       <PageHeader
-        badge="Phoenix International School & Higher-Ed Network"
+        badge={
+          session?.isDemo
+            ? "Phoenix International School & Higher-Ed Network"
+            : session?.name ?? "Institution Administration"
+        }
         title="Institution Administrator Dashboard"
         description="Monitor school-to-graduation completion rates, faculty engagement, skill distribution, and pending submission queues."
         actions={
@@ -82,32 +89,44 @@ export default function AdminOverviewPage() {
       <div className="grid lg:grid-cols-2 gap-6">
         <HoverLiftCard className="p-6 space-y-3">
           <h2 className="text-base font-bold text-navy">Class-Wise Progress & Engagement</h2>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={classPerformance}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
-                <XAxis dataKey="label" tick={{ fontSize: 10 }} />
-                <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="progress" name="Avg Progress %" fill="#6D28D9" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {classPerformance.length === 0 ? (
+            <div className="h-72 flex items-center justify-center text-xs text-navy-500">
+              No students enrolled in this institution yet.
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={classPerformance}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
+                  <XAxis dataKey="label" tick={{ fontSize: 10 }} />
+                  <YAxis domain={[0, 100]} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="progress" name="Avg Progress %" fill="#6D28D9" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </HoverLiftCard>
 
         <HoverLiftCard className="p-6 space-y-3">
           <h2 className="text-base font-bold text-navy">Institution Skill Category Distribution</h2>
-          <div className="h-72 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={skillDistData}>
-                <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
-                <XAxis dataKey="category" tick={{ fontSize: 11 }} />
-                <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
-                <Tooltip />
-                <Bar dataKey="count" name="Verified Skill Entries" fill="#4338CA" radius={[8, 8, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
+          {skillDistData.length === 0 ? (
+            <div className="h-72 flex items-center justify-center text-xs text-navy-500">
+              No verified skills recorded yet.
+            </div>
+          ) : (
+            <div className="h-72 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={skillDistData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#EDE9FE" />
+                  <XAxis dataKey="category" tick={{ fontSize: 11 }} />
+                  <YAxis allowDecimals={false} tick={{ fontSize: 11 }} />
+                  <Tooltip />
+                  <Bar dataKey="count" name="Verified Skill Entries" fill="#4338CA" radius={[8, 8, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
         </HoverLiftCard>
       </div>
     </PortalShell>

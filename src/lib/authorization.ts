@@ -185,17 +185,79 @@ function stripPrivateStudentFields(
   return safe;
 }
 
+const SEED_DEMO_PROFILE_IDS = new Set([
+  "stu-aarav",
+  "stu-ananya-6",
+  "stu-kabir-8",
+  "stu-diya-12",
+  "grad-rohan",
+  "grad-sneha",
+  "grad-arjun-bio",
+  "grad-mehak-private",
+  "tea-meera",
+  "tea-arjun",
+  "tea-sonia",
+  "par-rajesh",
+  "cou-kavita",
+  "adm-vikram",
+  "rec-neha",
+]);
+
+const SEED_DEMO_JOB_IDS = new Set([
+  "job-novapay-da",
+  "job-novapay-ux",
+  "job-verdant-analyst",
+  "job-medbridge-ops",
+]);
+
+const SEED_DEMO_COMPANY_IDS = new Set([
+  "comp-novapay",
+  "comp-verdantgrid",
+  "comp-medbridge",
+]);
+
 /**
  * Returns a strict role-scoped & record-filtered projection of PhoenixDatabase.
  * Ensures no role ever receives unauthorized student profiles, counsellor notes,
  * password hashes, or recruiter-restricted minor records.
+ * Newly registered non-demo accounts only receive their own scoped records and
+ * never inherit demo/seed records.
  */
 export function scopeDatabaseForActor(
   db: PhoenixDatabase,
   actor: SignedSessionPayload
 ): PhoenixDatabase {
+  const isDemoAccount = (a: { isDemo?: boolean; email: string }) =>
+    Boolean(a.isDemo || a.email.toLowerCase().endsWith("@phoenix.demo"));
+
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  const isDemoActor = Boolean(
+    actor.isDemo ||
+      actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+      (actorAccount && isDemoAccount(actorAccount))
+  );
+  const actorInstitution = actorAccount?.institution?.trim().toLowerCase() ?? "";
+
+  const demoProfileIds = new Set([
+    ...SEED_DEMO_PROFILE_IDS,
+    ...db.accounts.filter((a) => isDemoAccount(a)).map((a) => a.linkedProfileId),
+  ]);
+
   const safeAccounts = db.accounts
-    .filter((a) => actor.role === "admin" || a.id === actor.accountId || a.isDemo)
+    .filter((a) => {
+      if (isDemoActor) {
+        return actor.role === "admin" || a.id === actor.accountId || isDemoAccount(a);
+      }
+      if (actor.role === "admin") {
+        return (
+          !isDemoAccount(a) &&
+          !demoProfileIds.has(a.linkedProfileId) &&
+          (!actorInstitution ||
+            (a.institution?.trim().toLowerCase() ?? "") === actorInstitution)
+        );
+      }
+      return a.id === actor.accountId;
+    })
     .map(({ passwordHash: _h, password: _p, ...safe }) => {
       void _h;
       void _p;
@@ -204,12 +266,24 @@ export function scopeDatabaseForActor(
 
   let visibleStudents: StudentProfile[] = [];
   if (actor.role === "recruiter") {
-    visibleStudents = getEligibleRecruiterCandidates(db.students).map((s) =>
-      stripPrivateStudentFields(s, false)
-    );
+    visibleStudents = getEligibleRecruiterCandidates(db.students)
+      .filter((s) => isDemoActor || !demoProfileIds.has(s.id))
+      .map((s) => stripPrivateStudentFields(s, false));
   } else {
     visibleStudents = db.students
-      .filter((s) => canAccessStudentRecord(actor, s, db))
+      .filter((s) => {
+        if (!isDemoActor) {
+          if (demoProfileIds.has(s.id)) return false;
+          if (
+            actor.role === "admin" &&
+            actorInstitution &&
+            s.institution.trim().toLowerCase() !== actorInstitution
+          ) {
+            return false;
+          }
+        }
+        return canAccessStudentRecord(actor, s, db);
+      })
       .map((s) => stripPrivateStudentFields(s, actor.role === "counsellor"));
   }
 
@@ -225,22 +299,62 @@ export function scopeDatabaseForActor(
     visibleStudentIds.has(c.studentId)
   );
 
-  const visibleNotifications = db.notifications.filter(
-    (n) =>
+  const visibleNotifications = db.notifications.filter((n) => {
+    if (!isDemoActor) {
+      return n.recipientProfileId === actor.linkedProfileId;
+    }
+    return (
       (n.recipientRole === actor.role || n.recipientRole === "all") &&
       (!n.recipientProfileId || n.recipientProfileId === actor.linkedProfileId)
-  );
+    );
+  });
+
+  const visibleJobs = isDemoActor
+    ? db.jobs
+    : actor.role === "recruiter"
+      ? db.jobs.filter(
+          (j) =>
+            !SEED_DEMO_JOB_IDS.has(j.id) &&
+            (!actorInstitution ||
+              j.companyName.trim().toLowerCase() === actorInstitution ||
+              actorAccount?.title.toLowerCase().includes(j.companyName.trim().toLowerCase()))
+        )
+      : actor.role === "student" || actor.role === "admin"
+        ? db.jobs.filter((j) => !SEED_DEMO_JOB_IDS.has(j.id))
+        : [];
+
+  const visibleJobIds = new Set(visibleJobs.map((j) => j.id));
+
+  const visibleCompanies = isDemoActor
+    ? db.companies
+    : actor.role === "recruiter"
+      ? db.companies.filter(
+          (c) =>
+            !SEED_DEMO_COMPANY_IDS.has(c.id) &&
+            (!actorInstitution ||
+              c.name.trim().toLowerCase() === actorInstitution ||
+              actorAccount?.title.toLowerCase().includes(c.name.trim().toLowerCase()))
+        )
+      : db.companies.filter((c) => !SEED_DEMO_COMPANY_IDS.has(c.id));
 
   const visibleApplications =
     actor.role === "recruiter" || actor.role === "admin"
-      ? db.applications.filter((a) => visibleStudentIds.has(a.candidateId))
+      ? db.applications.filter(
+          (a) =>
+            visibleStudentIds.has(a.candidateId) &&
+            (isDemoActor || visibleJobIds.has(a.jobId))
+        )
       : actor.role === "student"
         ? db.applications.filter((a) => a.candidateId === actor.linkedProfileId)
         : [];
 
   const visibleInterviews =
     actor.role === "recruiter" || actor.role === "admin"
-      ? db.interviews.filter((i) => visibleStudentIds.has(i.candidateId))
+      ? db.interviews.filter(
+          (i) =>
+            visibleStudentIds.has(i.candidateId) &&
+            (isDemoActor || visibleJobIds.has(i.jobId))
+        )
       : actor.role === "student"
         ? db.interviews.filter((i) => i.candidateId === actor.linkedProfileId)
         : [];
@@ -249,8 +363,46 @@ export function scopeDatabaseForActor(
     actor.role === "parent"
       ? db.parents.filter((p) => p.id === actor.linkedProfileId)
       : actor.role === "admin"
-        ? db.parents
+        ? db.parents.filter(
+            (p) =>
+              isDemoActor ||
+              (!demoProfileIds.has(p.id) && visibleStudentIds.has(p.childStudentId))
+          )
         : [];
+
+  const visibleTeachers = isDemoActor
+    ? db.teachers
+    : actor.role === "teacher"
+      ? db.teachers.filter((t) => t.id === actor.linkedProfileId)
+      : actor.role === "admin"
+        ? db.teachers.filter(
+            (t) =>
+              !demoProfileIds.has(t.id) &&
+              (!actorInstitution ||
+                t.institution.trim().toLowerCase() === actorInstitution)
+          )
+        : actor.role === "student" || actor.role === "parent"
+          ? db.teachers.filter((t) =>
+              visibleStudents.some((st) => st.teacherIds.includes(t.id))
+            )
+          : [];
+
+  const visibleCounsellors = isDemoActor
+    ? db.counsellors
+    : actor.role === "counsellor"
+      ? db.counsellors.filter((c) => c.id === actor.linkedProfileId)
+      : actor.role === "admin"
+        ? db.counsellors.filter(
+            (c) =>
+              !demoProfileIds.has(c.id) &&
+              (!actorInstitution ||
+                c.institution.trim().toLowerCase() === actorInstitution)
+          )
+        : actor.role === "student" || actor.role === "parent"
+          ? db.counsellors.filter((c) =>
+              visibleStudents.some((st) => st.counsellorId === c.id)
+            )
+          : [];
 
   const visibleGuidanceMeetings =
     actor.role === "counsellor" || actor.role === "admin"
@@ -263,15 +415,17 @@ export function scopeDatabaseForActor(
     actor.role === "student"
       ? db.mentorshipRequests.filter((m) => m.studentId === actor.linkedProfileId)
       : actor.role === "admin"
-        ? db.mentorshipRequests
+        ? db.mentorshipRequests.filter((m) => visibleStudentIds.has(m.studentId))
         : [];
 
   const visibleCareerPrep =
     actor.role === "student"
       ? db.careerPrep.filter((c) => c.studentId === actor.linkedProfileId)
       : actor.role === "admin"
-        ? db.careerPrep
+        ? db.careerPrep.filter((c) => visibleStudentIds.has(c.studentId))
         : [];
+
+  const visibleAccountIds = new Set(safeAccounts.map((a) => a.id));
 
   return {
     version: db.version,
@@ -280,18 +434,18 @@ export function scopeDatabaseForActor(
     seededAt: db.seededAt,
     accounts: safeAccounts,
     students: visibleStudents,
-    teachers: db.teachers,
+    teachers: visibleTeachers,
     parents: visibleParents,
-    counsellors: db.counsellors,
+    counsellors: visibleCounsellors,
     projects: db.projects,
     studentProjects: visibleStudentProjects,
     certificates: visibleCertificates,
     careers: db.careers,
     specializations: db.specializations,
-    companies: db.companies,
+    companies: visibleCompanies,
     mentors: db.mentors,
     mentorshipRequests: visibleMentorshipRequests,
-    jobs: db.jobs,
+    jobs: visibleJobs,
     applications: visibleApplications,
     interviews: visibleInterviews,
     guidanceMeetings: visibleGuidanceMeetings,
@@ -299,21 +453,32 @@ export function scopeDatabaseForActor(
     notifications: visibleNotifications,
     consentRecords:
       actor.role === "admin"
-        ? db.consentRecords ?? []
+        ? (db.consentRecords ?? []).filter(
+            (c) => isDemoActor || visibleStudentIds.has(c.studentId)
+          )
         : actor.role === "student"
           ? (db.consentRecords ?? []).filter((c) => c.studentId === actor.linkedProfileId)
           : [],
-    auditLogs: actor.role === "admin" ? db.auditLogs ?? [] : [],
+    auditLogs:
+      actor.role === "admin"
+        ? (db.auditLogs ?? []).filter(
+            (log) => isDemoActor || visibleAccountIds.has(log.actorUserId)
+          )
+        : [],
     passwordResets:
       actor.role === "admin"
-        ? (db.passwordResets ?? []).map(({ tokenHash: _omit, ...safe }) => {
-            void _omit;
-            return safe;
-          })
+        ? (db.passwordResets ?? [])
+            .filter((r) => isDemoActor || visibleAccountIds.has(r.accountId))
+            .map(({ tokenHash: _omit, ...safe }) => {
+              void _omit;
+              return safe;
+            })
         : [],
     parentTeacherMessages:
       actor.role === "admin"
-        ? db.parentTeacherMessages ?? []
+        ? (db.parentTeacherMessages ?? []).filter(
+            (m) => isDemoActor || visibleStudentIds.has(m.studentId)
+          )
         : actor.role === "parent"
           ? (db.parentTeacherMessages ?? []).filter(
               (m) =>

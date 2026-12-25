@@ -20,10 +20,10 @@ export default function TeacherOverviewPage() {
   const avgScore =
     approvedList.length > 0
       ? Math.round(
-          approvedList.reduce((acc, item) => acc + (item.teacherReview?.finalScore ?? 86), 0) /
+          approvedList.reduce((acc, item) => acc + (item.teacherReview?.finalScore ?? 0), 0) /
             approvedList.length
         )
-      : 88;
+      : 0;
 
   return (
     <PortalShell role="teacher">
@@ -138,21 +138,27 @@ export default function TeacherOverviewPage() {
             Recent Verified Approvals
           </h2>
           <div className="space-y-3">
-            {approvedList.slice(0, 4).map((sp) => {
-              const st = db.students.find((s) => s.id === sp.studentId);
-              const pr = db.projects.find((p) => p.id === sp.projectId);
-              return (
-                <div key={sp.id} className="rounded-xl border border-phoenix-100 bg-white p-3.5 space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-xs font-bold text-navy truncate">{pr?.title}</p>
-                    <ProjectStatusBadge status={sp.status} />
+            {approvedList.length === 0 ? (
+              <p className="text-xs text-navy-500 py-4 text-center">
+                No verified approvals yet.
+              </p>
+            ) : (
+              approvedList.slice(0, 4).map((sp) => {
+                const st = db.students.find((s) => s.id === sp.studentId);
+                const pr = db.projects.find((p) => p.id === sp.projectId);
+                return (
+                  <div key={sp.id} className="rounded-xl border border-phoenix-100 bg-white p-3.5 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-bold text-navy truncate">{pr?.title}</p>
+                      <ProjectStatusBadge status={sp.status} />
+                    </div>
+                    <p className="text-[11px] text-navy-600">
+                      {st?.name} · Final Score: <strong>{sp.teacherReview?.finalScore}/100</strong>
+                    </p>
                   </div>
-                  <p className="text-[11px] text-navy-600">
-                    {st?.name} · Final Score: <strong>{sp.teacherReview?.finalScore}/100</strong>
-                  </p>
-                </div>
-              );
-            })}
+                );
+              })
+            )}
           </div>
         </HoverLiftCard>
       </div>

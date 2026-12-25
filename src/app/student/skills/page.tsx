@@ -12,7 +12,7 @@ import {
   Tooltip,
 } from "recharts";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -35,6 +35,14 @@ export default function StudentSkillsPage() {
         description="Skills grow automatically whenever a teacher approves your practical project submissions."
       />
 
+      {student.skills.length === 0 ? (
+        <EmptyState
+          icon={<Target className="h-6 w-6" />}
+          title="No skills recorded yet"
+          description="Complete project submissions and receive teacher approvals to unlock verified skill scores."
+        />
+      ) : (
+      <>
       <div className="grid lg:grid-cols-12 gap-6">
         <HoverLiftCard className="lg:col-span-5 p-6 space-y-3">
           <h2 className="text-base font-bold text-navy flex items-center gap-2">
@@ -90,17 +98,23 @@ export default function StudentSkillsPage() {
           <Award className="h-4 w-4 text-phoenix-600" />
           Earned Skill Badges
         </h3>
-        <div className="flex flex-wrap gap-2">
-          {student.badges.map((b) => (
-            <span
-              key={b}
-              className="rounded-full bg-phoenix-100 border border-phoenix-200 px-3.5 py-1.5 text-xs font-bold text-phoenix-800"
-            >
-              ★ {b}
-            </span>
-          ))}
-        </div>
+        {student.badges.length === 0 ? (
+          <p className="text-xs text-navy-500">No badges earned yet.</p>
+        ) : (
+          <div className="flex flex-wrap gap-2">
+            {student.badges.map((b) => (
+              <span
+                key={b}
+                className="rounded-full bg-phoenix-100 border border-phoenix-200 px-3.5 py-1.5 text-xs font-bold text-phoenix-800"
+              >
+                ★ {b}
+              </span>
+            ))}
+          </div>
+        )}
       </HoverLiftCard>
+      </>
+      )}
     </PortalShell>
   );
 }
