@@ -5,15 +5,16 @@ import Link from "next/link";
 import { FolderKanban } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { ProjectsSectionTabs } from "@/components/student/SectionTabs";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
 
 const TABS = [
-  { key: "all", label: "All My Projects" },
-  { key: "active", label: "In Progress & Drafts" },
-  { key: "review", label: "Evaluated & Returned" },
-  { key: "approved", label: "Teacher Approved" },
+  { key: "all", label: "All Projects" },
+  { key: "active", label: "My Active Projects" },
+  { key: "approved", label: "Completed Projects" },
+  { key: "review", label: "Submissions & Reviews" },
 ] as const;
 
 export default function StudentMyProjectsPage() {
@@ -40,10 +41,12 @@ export default function StudentMyProjectsPage() {
             href="/student/projects"
             className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white"
           >
-            + Browse Project Library
+            + Explore Project Library
           </Link>
         }
       />
+
+      <ProjectsSectionTabs />
 
       <div className="flex flex-wrap gap-2">
         {TABS.map((t) => (

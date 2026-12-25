@@ -21,6 +21,7 @@ import {
 } from "recharts";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedCounter, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -56,9 +57,11 @@ export default function StudentAIFeedbackPage() {
     <PortalShell role="student">
       <PageHeader
         badge="Rubric Coaching & Human Verification"
-        title="AI Learning Coach"
+        title="AI Feedback"
         description="Inspect criterion-wise scores, strengths, identified mistakes, and next recommended projects. AI scores remain provisional until reviewed by your teacher."
       />
+
+      <CareerGuidanceTabs />
 
       {evaluatedItems.length === 0 ? (
         <EmptyState

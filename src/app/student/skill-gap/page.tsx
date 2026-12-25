@@ -15,6 +15,7 @@ import {
 } from "recharts";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
+import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedCounter, AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -37,7 +38,7 @@ export default function StudentSkillGapPage() {
   if (!career) {
     return (
       <PortalShell role="student">
-        <PageHeader badge="Skills to Improve" title="Skills to Improve" description="Career benchmarks are loading." />
+        <PageHeader badge="Skill Gap Analysis" title="Skill Gap Analysis" description="Career benchmarks are loading." />
       </PortalShell>
     );
   }
@@ -53,7 +54,7 @@ export default function StudentSkillGapPage() {
     <PortalShell role="student">
       <PageHeader
         badge="Current Skills vs. Target Role Benchmark"
-        title="Skills to Improve"
+        title="Skill Gap Analysis"
         description="Compare your verified skill levels against any target profession to uncover exact gaps and next projects."
         actions={
           <select
@@ -70,6 +71,8 @@ export default function StudentSkillGapPage() {
           </select>
         }
       />
+
+      <CareerGuidanceTabs />
 
       <div className="grid lg:grid-cols-12 gap-6">
         <HoverLiftCard className="lg:col-span-4 p-6 flex flex-col justify-between bg-phoenix-gradient text-white border-0">

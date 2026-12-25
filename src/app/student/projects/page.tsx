@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Bookmark, Clock, Search, Sparkles } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { ProjectsSectionTabs } from "@/components/student/SectionTabs";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -64,9 +65,11 @@ export default function StudentProjectLibraryPage() {
     <PortalShell role="student">
       <PageHeader
         badge={`${db.projects.length} Practical Projects Across Class 6–Graduation`}
-        title="Project Library"
+        title="Explore Project Library"
         description="Explore interdisciplinary challenges across Science, Technology, Business, Healthcare, Design, Policy, and Industry."
       />
+
+      <ProjectsSectionTabs />
 
       {/* Search & Filters */}
       <div className="rounded-2xl border border-phoenix-100 bg-white p-4 shadow-card grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">

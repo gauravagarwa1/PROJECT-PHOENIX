@@ -5,6 +5,7 @@ import Link from "next/link";
 import { ArrowRight, Briefcase, CheckCircle2, Search, Target } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
+import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedProgressBar, HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -59,6 +60,8 @@ export default function StudentCareersPage() {
         title="Career Discovery Engine"
         description="Explore careers ranked by your demonstrated project skills and interests—or explore any category independently."
       />
+
+      <CareerGuidanceTabs />
 
       <div className="flex flex-col sm:flex-row gap-3">
         <div className="relative flex-1">

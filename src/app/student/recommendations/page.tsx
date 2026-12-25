@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { BookOpen, CheckCircle2, FileText, MessageSquare, Mic, Sparkles } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { PageHeader } from "@/components/ui/PhoenixUI";
+import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -108,9 +109,11 @@ export default function StudentRecommendationsPage() {
     <PortalShell role="student">
       <PageHeader
         badge="Stage 5 Readiness Suite"
-        title="Career Preparation"
+        title="Career Prep & Courses"
         description="Close skill gaps with micro-courses, aptitude drills, communication mock interviews, and verified resume preparation."
       />
+
+      <CareerGuidanceTabs />
 
       <div className="grid md:grid-cols-3 gap-5">
         <HoverLiftCard className="p-5 space-y-2">

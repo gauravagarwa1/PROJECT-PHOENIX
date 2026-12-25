@@ -39,7 +39,7 @@ export default function StudentIndustryPage() {
     <PortalShell role="student">
       <PageHeader
         badge="Industry Challenges & Practitioner Mentorship"
-        title="Industry Opportunities"
+        title="Industry & Mentors"
         description="Explore verified partner companies, solve real industry briefs for certificates, and request mentorship from practitioners."
       />
 

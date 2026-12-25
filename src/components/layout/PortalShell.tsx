@@ -13,6 +13,7 @@ import {
   Building2,
   Calendar,
   Check,
+  ChevronDown,
   Compass,
   FileCheck2,
   FolderKanban,
@@ -44,23 +45,266 @@ interface NavItem {
   icon: React.ReactNode;
 }
 
+type StudentGroupId = "learning" | "projects" | "career";
+
+interface StudentGroupSubItem {
+  label: string;
+  href: string;
+  icon: React.ReactNode;
+  matchPaths?: string[];
+}
+
+interface StudentNavGroup {
+  id: StudentGroupId;
+  label: string;
+  icon: React.ReactNode;
+  items: StudentGroupSubItem[];
+}
+
+const STUDENT_NAV_GROUPS: StudentNavGroup[] = [
+  {
+    id: "learning",
+    label: "My Learning",
+    icon: <TrendingUp className="h-4 w-4 shrink-0" />,
+    items: [
+      {
+        label: "Learning Journey",
+        href: "/student/journey",
+        icon: <TrendingUp className="h-3.5 w-3.5 shrink-0" />,
+      },
+      {
+        label: "My Skills & Interests",
+        href: "/student/skills",
+        icon: <Target className="h-3.5 w-3.5 shrink-0" />,
+        matchPaths: ["/student/skills", "/student/interests"],
+      },
+      {
+        label: "Certificates",
+        href: "/student/certificates",
+        icon: <Award className="h-3.5 w-3.5 shrink-0" />,
+      },
+    ],
+  },
+  {
+    id: "projects",
+    label: "Projects",
+    icon: <FolderKanban className="h-4 w-4 shrink-0" />,
+    items: [
+      {
+        label: "Explore Project Library",
+        href: "/student/projects",
+        icon: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+      },
+      {
+        label: "My Projects & Submissions",
+        href: "/student/my-projects",
+        icon: <FolderKanban className="h-3.5 w-3.5 shrink-0" />,
+        matchPaths: ["/student/my-projects", "/student/submit"],
+      },
+    ],
+  },
+  {
+    id: "career",
+    label: "AI Career Guidance",
+    icon: <Sparkles className="h-4 w-4 shrink-0" />,
+    items: [
+      {
+        label: "Career Discovery",
+        href: "/student/careers",
+        icon: <Briefcase className="h-3.5 w-3.5 shrink-0" />,
+      },
+      {
+        label: "Skill Gap Analysis",
+        href: "/student/skill-gap",
+        icon: <BarChart3 className="h-3.5 w-3.5 shrink-0" />,
+      },
+      {
+        label: "AI Feedback",
+        href: "/student/ai-feedback",
+        icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+      },
+      {
+        label: "Career Prep & Courses",
+        href: "/student/recommendations",
+        icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" />,
+      },
+    ],
+  },
+];
+
+function isStudentPathMatch(pathname: string, targets: string[]): boolean {
+  return targets.some((t) => pathname === t || pathname.startsWith(`${t}/`));
+}
+
+function getActiveStudentGroup(pathname: string): StudentGroupId | null {
+  for (const group of STUDENT_NAV_GROUPS) {
+    if (
+      group.items.some((sub) =>
+        isStudentPathMatch(pathname, sub.matchPaths ?? [sub.href])
+      )
+    ) {
+      return group.id;
+    }
+  }
+  return null;
+}
+
+function StudentSidebarNav({
+  pathname,
+  showJobDiscovery,
+  onNavigate,
+}: {
+  pathname: string;
+  showJobDiscovery: boolean;
+  onNavigate: () => void;
+}) {
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    const active = getActiveStudentGroup(pathname);
+    return active ? { [active]: true } : {};
+  });
+
+  useEffect(() => {
+    const active = getActiveStudentGroup(pathname);
+    if (active) {
+      setOpenGroups((prev) => (prev[active] ? prev : { ...prev, [active]: true }));
+    }
+  }, [pathname]);
+
+  const toggleGroup = (id: StudentGroupId) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const renderTopLink = (href: string, label: string, icon: React.ReactNode) => {
+    const active =
+      href === "/student"
+        ? pathname === "/student"
+        : isStudentPathMatch(pathname, [href]);
+    return (
+      <Link
+        key={href}
+        href={href}
+        onClick={onNavigate}
+        className={`flex items-center gap-2.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all ${
+          active
+            ? "bg-phoenix-50 text-phoenix-700 border border-phoenix-200 shadow-sm"
+            : "text-navy-700 hover:bg-lavender-50 hover:text-phoenix-700"
+        }`}
+      >
+        <span className={active ? "text-phoenix-600" : "text-navy-400"}>{icon}</span>
+        <span className="truncate">{label}</span>
+      </Link>
+    );
+  };
+
+  return (
+    <div className="space-y-1">
+      {renderTopLink("/student", "Overview", <LayoutDashboard className="h-4 w-4 shrink-0" />)}
+
+      {STUDENT_NAV_GROUPS.map((group) => {
+        const isGroupActive = group.items.some((sub) =>
+          isStudentPathMatch(pathname, sub.matchPaths ?? [sub.href])
+        );
+        const isOpen = Boolean(openGroups[group.id]);
+        return (
+          <div key={group.id} className="space-y-0.5">
+            <button
+              type="button"
+              aria-expanded={isOpen}
+              onClick={() => toggleGroup(group.id)}
+              className={`w-full flex items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs font-semibold transition-all ${
+                isGroupActive
+                  ? "bg-phoenix-50/90 text-phoenix-800 border border-phoenix-200"
+                  : "text-navy-700 hover:bg-lavender-50 hover:text-phoenix-700"
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span className={isGroupActive ? "text-phoenix-600" : "text-navy-400"}>
+                  {group.icon}
+                </span>
+                <span className="truncate">{group.label}</span>
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 shrink-0 text-navy-400 transition-transform duration-150 ${
+                  isOpen ? "rotate-180 text-phoenix-600" : ""
+                }`}
+              />
+            </button>
+            {isOpen && (
+              <div className="ml-3.5 pl-3 border-l border-phoenix-100 space-y-0.5 py-0.5">
+                {group.items.map((sub) => {
+                  const subActive = isStudentPathMatch(pathname, sub.matchPaths ?? [sub.href]);
+                  return (
+                    <Link
+                      key={sub.href}
+                      href={sub.href}
+                      onClick={onNavigate}
+                      className={`flex items-center gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold transition-all ${
+                        subActive
+                          ? "bg-phoenix-gradient text-white shadow-sm"
+                          : "text-navy-600 hover:bg-lavender-50 hover:text-phoenix-700"
+                      }`}
+                    >
+                      <span className={subActive ? "text-white" : "text-navy-400"}>
+                        {sub.icon}
+                      </span>
+                      <span className="truncate">{sub.label}</span>
+                    </Link>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {renderTopLink(
+        "/student/higher-ed",
+        "Higher Education",
+        <Layers className="h-4 w-4 shrink-0" />
+      )}
+      {renderTopLink(
+        "/student/industry",
+        "Industry & Mentors",
+        <Building2 className="h-4 w-4 shrink-0" />
+      )}
+      {showJobDiscovery &&
+        renderTopLink(
+          "/student/jobs",
+          "Job Discovery",
+          <Send className="h-4 w-4 shrink-0" />
+        )}
+      {renderTopLink(
+        "/student/portfolio",
+        "My Portfolio",
+        <FileCheck2 className="h-4 w-4 shrink-0" />
+      )}
+
+      <div className="my-2 border-t border-phoenix-100" />
+      {renderTopLink(
+        "/student/settings",
+        "Profile & Settings",
+        <Settings className="h-4 w-4 shrink-0" />
+      )}
+    </div>
+  );
+}
+
 const ROLE_NAVS: Record<UserRole, NavItem[]> = {
   student: [
     { label: "Overview", href: "/student", icon: <LayoutDashboard className="h-4 w-4" /> },
-    { label: "My Learning Journey", href: "/student/journey", icon: <TrendingUp className="h-4 w-4" /> },
-    { label: "Project Library", href: "/student/projects", icon: <BookOpen className="h-4 w-4" /> },
-    { label: "My Projects", href: "/student/my-projects", icon: <FolderKanban className="h-4 w-4" /> },
-    { label: "AI Learning Coach", href: "/student/ai-feedback", icon: <Sparkles className="h-4 w-4" /> },
-    { label: "My Skills", href: "/student/skills", icon: <Target className="h-4 w-4" /> },
-    { label: "My Interests", href: "/student/interests", icon: <Compass className="h-4 w-4" /> },
+    { label: "Learning Journey", href: "/student/journey", icon: <TrendingUp className="h-4 w-4" /> },
+    { label: "My Skills & Interests", href: "/student/skills", icon: <Target className="h-4 w-4" /> },
+    { label: "Certificates", href: "/student/certificates", icon: <Award className="h-4 w-4" /> },
+    { label: "Explore Project Library", href: "/student/projects", icon: <BookOpen className="h-4 w-4" /> },
+    { label: "My Projects & Submissions", href: "/student/my-projects", icon: <FolderKanban className="h-4 w-4" /> },
     { label: "Career Discovery", href: "/student/careers", icon: <Briefcase className="h-4 w-4" /> },
-    { label: "Skills to Improve", href: "/student/skill-gap", icon: <BarChart3 className="h-4 w-4" /> },
-    { label: "Career Preparation", href: "/student/recommendations", icon: <GraduationCap className="h-4 w-4" /> },
+    { label: "Skill Gap Analysis", href: "/student/skill-gap", icon: <BarChart3 className="h-4 w-4" /> },
+    { label: "AI Feedback", href: "/student/ai-feedback", icon: <Sparkles className="h-4 w-4" /> },
+    { label: "Career Prep & Courses", href: "/student/recommendations", icon: <GraduationCap className="h-4 w-4" /> },
     { label: "Higher Education", href: "/student/higher-ed", icon: <Layers className="h-4 w-4" /> },
-    { label: "Industry Opportunities", href: "/student/industry", icon: <Building2 className="h-4 w-4" /> },
+    { label: "Industry & Mentors", href: "/student/industry", icon: <Building2 className="h-4 w-4" /> },
     { label: "Job Discovery", href: "/student/jobs", icon: <Send className="h-4 w-4" /> },
     { label: "My Portfolio", href: "/student/portfolio", icon: <FileCheck2 className="h-4 w-4" /> },
-    { label: "Certificates", href: "/student/certificates", icon: <Award className="h-4 w-4" /> },
     { label: "Profile & Settings", href: "/student/settings", icon: <Settings className="h-4 w-4" /> },
   ],
   teacher: [
@@ -173,10 +417,8 @@ export function PortalShell({
   const unreadCount = roleNotifications.filter((n) => !n.read).length;
 
   const activeStudent = role === "student" ? getActiveStudent(db, session) : null;
-  const navItems =
-    role === "student" && !canAccessJobDiscovery(activeStudent)
-      ? ROLE_NAVS[role].filter((item) => item.href !== "/student/jobs")
-      : ROLE_NAVS[role];
+  const showJobDiscovery = role === "student" ? canAccessJobDiscovery(activeStudent) : false;
+  const navItems = role === "student" ? [] : ROLE_NAVS[role];
 
   const handleSwitchRole = async (targetRole: UserRole) => {
     setSwitchingRole(true);
@@ -268,7 +510,14 @@ export function PortalShell({
         </Link>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+      <nav aria-label="Portal Navigation" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        {role === "student" && (
+          <StudentSidebarNav
+            pathname={pathname}
+            showJobDiscovery={showJobDiscovery}
+            onNavigate={() => setMobileOpen(false)}
+          />
+        )}
         {navItems.map((item) => {
           const isActive =
             item.href === `/${role}`
