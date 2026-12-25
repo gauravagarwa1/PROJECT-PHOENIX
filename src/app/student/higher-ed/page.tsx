@@ -30,8 +30,8 @@ export default function StudentHigherEdPage() {
   return (
     <PortalShell role="student">
       <PageHeader
-        badge="Stage 3 & 4 · Academic Streams & Higher Education"
-        title="Higher Ed & Streams Explorer"
+        badge="Stage 3 & 4 · Academic Streams & Degrees"
+        title="Higher Education"
         description="Compare Class 11–12 academic streams backed by your project evidence, and explore university degree tracks mapped to industry capstones."
       />
 

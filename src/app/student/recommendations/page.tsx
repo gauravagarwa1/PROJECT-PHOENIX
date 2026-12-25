@@ -107,8 +107,8 @@ export default function StudentRecommendationsPage() {
   return (
     <PortalShell role="student">
       <PageHeader
-        badge="Stage 5 Career Preparation"
-        title="Learning Recommendations & Readiness Suite"
+        badge="Stage 5 Readiness Suite"
+        title="Career Preparation"
         description="Close skill gaps with micro-courses, aptitude drills, communication mock interviews, and verified resume preparation."
       />
 

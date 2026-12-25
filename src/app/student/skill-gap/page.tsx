@@ -37,7 +37,7 @@ export default function StudentSkillGapPage() {
   if (!career) {
     return (
       <PortalShell role="student">
-        <PageHeader badge="Skill Gap Analysis" title="Skill Gap Analysis" description="Career benchmarks are loading." />
+        <PageHeader badge="Skills to Improve" title="Skills to Improve" description="Career benchmarks are loading." />
       </PortalShell>
     );
   }
@@ -53,7 +53,7 @@ export default function StudentSkillGapPage() {
     <PortalShell role="student">
       <PageHeader
         badge="Current Skills vs. Target Role Benchmark"
-        title="Skill Gap Analysis"
+        title="Skills to Improve"
         description="Compare your verified skill levels against any target profession to uncover exact gaps and next projects."
         actions={
           <select

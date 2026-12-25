@@ -355,7 +355,7 @@ export default function StudentOverviewPage() {
             <div>
               <p className="text-xs font-bold uppercase tracking-wider text-phoenix-200 flex items-center gap-1">
                 <Sparkles className="h-3.5 w-3.5" />
-                AI Feedback & Skill Gap
+                AI Learning Coach &amp; Skills to Improve
               </p>
               <p className="text-sm font-bold mt-1">
                 Compare your skills against Data Analyst or IoT Engineer targets
@@ -365,7 +365,7 @@ export default function StudentOverviewPage() {
               href="/student/skill-gap"
               className="shrink-0 rounded-xl bg-white px-3.5 py-2 text-xs font-bold text-phoenix-800 hover:bg-phoenix-50"
             >
-              Open Gap Tool
+              Skills to Improve
             </Link>
           </div>
         </div>

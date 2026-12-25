@@ -55,8 +55,8 @@ export default function StudentAIFeedbackPage() {
   return (
     <PortalShell role="student">
       <PageHeader
-        badge="Deterministic Demo AI + Human Verification"
-        title="AI Feedback & Rubric Reports"
+        badge="Rubric Coaching & Human Verification"
+        title="AI Learning Coach"
         description="Inspect criterion-wise scores, strengths, identified mistakes, and next recommended projects. AI scores remain provisional until reviewed by your teacher."
       />
 
