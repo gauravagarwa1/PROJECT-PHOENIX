@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -56,8 +56,13 @@ const ROLE_ICON: Record<UserRole, React.ReactNode> = {
 export default function LoginPage() {
   const reduce = useReducedMotion();
   const { db, loginWithCredentials, quickLoginRole } = usePhoenix();
+  const [hydrated, setHydrated] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<UserRole>("student");
+
+  useEffect(() => {
+    setHydrated(true);
+  }, []);
 
   const {
     register,
@@ -190,10 +195,10 @@ export default function LoginPage() {
 
               <button
                 type="submit"
-                disabled={isSubmitting}
+                disabled={!hydrated || isSubmitting}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-phoenix-gradient px-5 py-3 text-sm font-bold text-white shadow-card hover:opacity-95 transition disabled:opacity-60"
               >
-                {isSubmitting ? "Signing In..." : "Sign In"}
+                {!hydrated ? "Loading..." : isSubmitting ? "Signing In..." : "Sign In"}
                 <ArrowRight className="h-4 w-4" />
               </button>
             </form>

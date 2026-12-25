@@ -19,6 +19,7 @@ import { GET as healthGet } from "@/app/api/health/route";
 import { GET as phoenixGet, POST as phoenixPost } from "@/app/api/phoenix/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
+import { POST as registerPost } from "@/app/api/auth/register/route";
 import { GET as candidatesGet } from "@/app/api/candidates/route";
 import { POST as evaluatePost } from "@/app/api/evaluate/route";
 import { GET as eventsGet } from "@/app/api/events/route";
@@ -633,5 +634,94 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(json.ok).toBe(true);
     expect(json.session.role).toBe("recruiter");
     expect(json.session.isDemo).toBe(true);
+  });
+
+  it("initializes newly registered accounts with empty/zero personal data and no demo records", async () => {
+    delete process.env.SUPABASE_URL;
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
+    process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE = "true";
+    await writeServerDb(createSeedDatabase());
+
+    const stuRes = await registerPost(
+      makeRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: {
+          name: "Clean Slate Student",
+          email: "cleanslate.student@academy.edu",
+          password: "Password123",
+          role: "student",
+          institution: "Fresh Academy",
+          stageId: "stage_2_9_10",
+          classOrYear: "Class 10",
+          age: 15,
+        },
+      })
+    );
+    expect(stuRes.status).toBe(200);
+    const stuJson = (await stuRes.json()) as {
+      ok: boolean;
+      db: {
+        students: Array<{
+          overallProgress: number;
+          completedProjectsCount: number;
+          streakDays: number;
+          skills: unknown[];
+          interests: unknown[];
+          badges: unknown[];
+          timeline: unknown[];
+          bio: string;
+        }>;
+        teachers: unknown[];
+        counsellors: unknown[];
+        studentProjects: unknown[];
+        notifications: unknown[];
+      };
+    };
+    expect(stuJson.ok).toBe(true);
+    expect(stuJson.db.students).toHaveLength(1);
+    expect(stuJson.db.students[0].overallProgress).toBe(0);
+    expect(stuJson.db.students[0].completedProjectsCount).toBe(0);
+    expect(stuJson.db.students[0].streakDays).toBe(0);
+    expect(stuJson.db.students[0].skills).toEqual([]);
+    expect(stuJson.db.students[0].interests).toEqual([]);
+    expect(stuJson.db.students[0].badges).toEqual([]);
+    expect(stuJson.db.students[0].timeline).toEqual([]);
+    expect(stuJson.db.students[0].bio).toBe("");
+    expect(stuJson.db.teachers).toEqual([]);
+    expect(stuJson.db.counsellors).toEqual([]);
+    expect(stuJson.db.studentProjects).toEqual([]);
+    expect(stuJson.db.notifications).toEqual([]);
+
+    const admRes = await registerPost(
+      makeRequest("http://localhost/api/auth/register", {
+        method: "POST",
+        body: {
+          name: "Fresh Admin",
+          email: "admin@brandnew.edu",
+          password: "Password123",
+          role: "admin",
+          institution: "Brand New Institute",
+        },
+      })
+    );
+    expect(admRes.status).toBe(200);
+    const admJson = (await admRes.json()) as {
+      ok: boolean;
+      db: {
+        students: unknown[];
+        teachers: unknown[];
+        jobs: unknown[];
+        applications: unknown[];
+        notifications: unknown[];
+      };
+    };
+    expect(admJson.ok).toBe(true);
+    expect(admJson.db.students).toEqual([]);
+    expect(admJson.db.teachers).toEqual([]);
+    expect(admJson.db.jobs).toEqual([]);
+    expect(admJson.db.applications).toEqual([]);
+    expect(admJson.db.notifications).toEqual([]);
   });
 });
