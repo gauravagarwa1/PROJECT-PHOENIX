@@ -45,7 +45,12 @@ interface NavItem {
   icon: React.ReactNode;
 }
 
-type StudentGroupId = "learning" | "projects" | "career";
+import {
+  getActiveStudentGroup,
+  isStudentPathMatch,
+  STUDENT_NAV_GROUPS_CONFIG,
+  type StudentGroupId,
+} from "@/lib/studentNavigation";
 
 interface StudentGroupSubItem {
   label: string;
@@ -61,93 +66,33 @@ interface StudentNavGroup {
   items: StudentGroupSubItem[];
 }
 
-const STUDENT_NAV_GROUPS: StudentNavGroup[] = [
-  {
-    id: "learning",
-    label: "My Learning",
-    icon: <TrendingUp className="h-4 w-4 shrink-0" />,
-    items: [
-      {
-        label: "Learning Journey",
-        href: "/student/journey",
-        icon: <TrendingUp className="h-3.5 w-3.5 shrink-0" />,
-      },
-      {
-        label: "My Skills & Interests",
-        href: "/student/skills",
-        icon: <Target className="h-3.5 w-3.5 shrink-0" />,
-        matchPaths: ["/student/skills", "/student/interests"],
-      },
-      {
-        label: "Certificates",
-        href: "/student/certificates",
-        icon: <Award className="h-3.5 w-3.5 shrink-0" />,
-      },
-    ],
-  },
-  {
-    id: "projects",
-    label: "Projects",
-    icon: <FolderKanban className="h-4 w-4 shrink-0" />,
-    items: [
-      {
-        label: "Explore Project Library",
-        href: "/student/projects",
-        icon: <BookOpen className="h-3.5 w-3.5 shrink-0" />,
-      },
-      {
-        label: "My Projects & Submissions",
-        href: "/student/my-projects",
-        icon: <FolderKanban className="h-3.5 w-3.5 shrink-0" />,
-        matchPaths: ["/student/my-projects", "/student/submit"],
-      },
-    ],
-  },
-  {
-    id: "career",
-    label: "AI Career Guidance",
-    icon: <Sparkles className="h-4 w-4 shrink-0" />,
-    items: [
-      {
-        label: "Career Discovery",
-        href: "/student/careers",
-        icon: <Briefcase className="h-3.5 w-3.5 shrink-0" />,
-      },
-      {
-        label: "Skill Gap Analysis",
-        href: "/student/skill-gap",
-        icon: <BarChart3 className="h-3.5 w-3.5 shrink-0" />,
-      },
-      {
-        label: "AI Feedback",
-        href: "/student/ai-feedback",
-        icon: <Sparkles className="h-3.5 w-3.5 shrink-0" />,
-      },
-      {
-        label: "Career Prep & Courses",
-        href: "/student/recommendations",
-        icon: <GraduationCap className="h-3.5 w-3.5 shrink-0" />,
-      },
-    ],
-  },
-];
+const GROUP_ICON_MAP: Record<StudentGroupId, React.ReactNode> = {
+  learning: <TrendingUp className="h-4 w-4 shrink-0" />,
+  projects: <FolderKanban className="h-4 w-4 shrink-0" />,
+  career: <Sparkles className="h-4 w-4 shrink-0" />,
+};
 
-function isStudentPathMatch(pathname: string, targets: string[]): boolean {
-  return targets.some((t) => pathname === t || pathname.startsWith(`${t}/`));
-}
+const SUB_ITEM_ICON_MAP: Record<string, React.ReactNode> = {
+  "/student/journey": <TrendingUp className="h-3.5 w-3.5 shrink-0" />,
+  "/student/skills": <Target className="h-3.5 w-3.5 shrink-0" />,
+  "/student/certificates": <Award className="h-3.5 w-3.5 shrink-0" />,
+  "/student/projects": <BookOpen className="h-3.5 w-3.5 shrink-0" />,
+  "/student/my-projects": <FolderKanban className="h-3.5 w-3.5 shrink-0" />,
+  "/student/careers": <Briefcase className="h-3.5 w-3.5 shrink-0" />,
+  "/student/skill-gap": <BarChart3 className="h-3.5 w-3.5 shrink-0" />,
+  "/student/ai-feedback": <Sparkles className="h-3.5 w-3.5 shrink-0" />,
+  "/student/recommendations": <GraduationCap className="h-3.5 w-3.5 shrink-0" />,
+};
 
-function getActiveStudentGroup(pathname: string): StudentGroupId | null {
-  for (const group of STUDENT_NAV_GROUPS) {
-    if (
-      group.items.some((sub) =>
-        isStudentPathMatch(pathname, sub.matchPaths ?? [sub.href])
-      )
-    ) {
-      return group.id;
-    }
-  }
-  return null;
-}
+const STUDENT_NAV_GROUPS: StudentNavGroup[] = STUDENT_NAV_GROUPS_CONFIG.map((group) => ({
+  id: group.id,
+  label: group.label,
+  icon: GROUP_ICON_MAP[group.id],
+  items: group.items.map((item) => ({
+    ...item,
+    icon: SUB_ITEM_ICON_MAP[item.href] ?? <LayoutDashboard className="h-3.5 w-3.5 shrink-0" />,
+  })),
+}));
 
 function StudentSidebarNav({
   pathname,
