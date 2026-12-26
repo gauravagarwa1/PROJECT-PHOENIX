@@ -1,0 +1,17 @@
+services:
+  postgres17:
+    image: postgres:17.12-alpine
+    container_name: phoenix_pg17_integration
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: phoenix_test_password
+      POSTGRES_DB: phoenix_test
+    ports:
+      - "55432:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d phoenix_test"]
+      interval: 2s
+      timeout: 3s
+      retries: 15

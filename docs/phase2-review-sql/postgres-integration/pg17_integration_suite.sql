@@ -1,0 +1,506 @@
+-- =============================================================================
+-- PROJECT PHOENIX — Real PostgreSQL 17 Integration Test Suite (M1–M4)
+-- Executes directly against an ephemeral PostgreSQL 17 instance loaded with:
+--   00_supabase_test_shim.sql -> M1 -> M2 -> M3 -> M4 -> pg17_integration_suite.sql
+-- Fails fast with explicit assertion messages on any security/privacy/concurrency defect.
+-- =============================================================================
+
+\set ON_ERROR_STOP on
+
+DO $$
+DECLARE
+  v_inst_a uuid := '11111111-1111-4111-8111-111111111111';
+  v_inst_b uuid := '22222222-2222-4222-8222-222222222222';
+  v_comp_a uuid := '33333333-3333-4333-8333-333333333331';
+  v_comp_b uuid := '33333333-3333-4333-8333-333333333332';
+
+  -- Accounts (with deterministic auth_user_id claims)
+  v_acc_stu_adult uuid := '44444444-4444-4444-8444-444444444401';
+  v_acc_stu_minor uuid := '44444444-4444-4444-8444-444444444402';
+  v_acc_stu_b     uuid := '44444444-4444-4444-8444-444444444403';
+  v_acc_teacher_a uuid := '44444444-4444-4444-8444-444444444404';
+  v_acc_parent_a  uuid := '44444444-4444-4444-8444-444444444405';
+  v_acc_couns_a   uuid := '44444444-4444-4444-8444-444444444406';
+  v_acc_admin_a   uuid := '44444444-4444-4444-8444-444444444407';
+  v_acc_admin_b   uuid := '44444444-4444-4444-8444-444444444408';
+  v_acc_rec_a     uuid := '44444444-4444-4444-8444-444444444409';
+  v_acc_rec_b     uuid := '44444444-4444-4444-8444-444444444410';
+  v_acc_plat_ops  uuid := '44444444-4444-4444-8444-444444444411';
+  v_acc_inactive  uuid := '44444444-4444-4444-8444-444444444412';
+
+  v_uid_stu_adult uuid := '55555555-5555-4555-8555-555555555501';
+  v_uid_stu_b     uuid := '55555555-5555-4555-8555-555555555503';
+  v_uid_teacher_a uuid := '55555555-5555-4555-8555-555555555504';
+  v_uid_parent_a  uuid := '55555555-5555-4555-8555-555555555505';
+  v_uid_couns_a   uuid := '55555555-5555-4555-8555-555555555506';
+  v_uid_admin_a   uuid := '55555555-5555-4555-8555-555555555507';
+  v_uid_rec_a     uuid := '55555555-5555-4555-8555-555555555509';
+  v_uid_rec_b     uuid := '55555555-5555-4555-8555-555555555510';
+
+  -- Entities
+  v_stu_adult uuid := '66666666-6666-4666-8666-666666666601';
+  v_stu_minor uuid := '66666666-6666-4666-8666-666666666602';
+  v_stu_b     uuid := '66666666-6666-4666-8666-666666666603';
+  v_tea_a     uuid := '77777777-7777-4777-8777-777777777701';
+  v_par_a     uuid := '77777777-7777-4777-8777-777777777702';
+  v_cou_a     uuid := '77777777-7777-4777-8777-777777777703';
+  v_rec_a     uuid := '77777777-7777-4777-8777-777777777704';
+  v_rec_b     uuid := '77777777-7777-4777-8777-777777777705';
+  v_job_a     uuid := '88888888-8888-4888-8888-888888888801';
+  v_app_a     uuid := '88888888-8888-4888-8888-888888888802';
+  v_int_a     uuid := '88888888-8888-4888-8888-888888888803';
+  v_cert_a    uuid := '88888888-8888-4888-8888-888888888804';
+  v_inv_hash1 text := encode(sha256('PG17-INVITE-CODE-1'::bytea), 'hex');
+  v_inv_hash2 text := encode(sha256('PG17-INVITE-CODE-2'::bytea), 'hex');
+
+  v_count integer;
+  v_status text;
+  v_sub_month timestamptz;
+  v_vis_app_id uuid;
+  v_vis_cand_id uuid;
+  v_vis_created timestamptz;
+  v_int_mode text;
+  v_int_status text;
+  v_int_sched timestamptz;
+  v_outbox_row public.migration_sync_outbox%ROWTYPE;
+  v_ev_missing uuid;
+  v_ev_dup uuid;
+  v_ev_dob uuid;
+  v_ev_snap uuid;
+  v_ev_dlq uuid;
+  v_rl_res jsonb;
+  v_rev_res jsonb;
+  v_blocked boolean;
+  v_tx_res text;
+BEGIN
+  -- =========================================================================
+  -- Seed multi-institution, multi-company, multi-role fixture as postgres/runner
+  -- =========================================================================
+  INSERT INTO public.institutions (id, name, type, city, state)
+  VALUES
+    (v_inst_a, 'Alpha Academy', 'university', 'Guwahati', 'Assam'),
+    (v_inst_b, 'Beta School', 'school', 'Dibrugarh', 'Assam');
+
+  INSERT INTO public.companies (id, name, verified_partner)
+  VALUES
+    (v_comp_a, 'Alpha Corp', true),
+    (v_comp_b, 'Beta Corp', true);
+
+  INSERT INTO public.accounts (id, auth_user_id, email, full_name, primary_role, institution_id, is_active, is_demo)
+  VALUES
+    (v_acc_stu_adult, v_uid_stu_adult, 'adult.a@alpha.edu', 'Aditi Alpha', 'student', v_inst_a, true, false),
+    (v_acc_stu_minor, NULL, 'minor.a@alpha.edu', 'Aarav Minor', 'student', v_inst_a, true, false),
+    (v_acc_stu_b,     v_uid_stu_b,     'stu.b@beta.edu', 'Bina Beta', 'student', v_inst_b, true, false),
+    (v_acc_teacher_a, v_uid_teacher_a, 'tea.a@alpha.edu', 'Meera Alpha', 'teacher', v_inst_a, true, false),
+    (v_acc_parent_a,  v_uid_parent_a,  'par.a@parent.in', 'Rajesh Parent', 'parent', NULL, true, false),
+    (v_acc_couns_a,   v_uid_couns_a,   'cou.a@alpha.edu', 'Kavita Counsellor', 'counsellor', v_inst_a, true, false),
+    (v_acc_admin_a,   v_uid_admin_a,   'adm.a@alpha.edu', 'Admin Alpha', 'admin', v_inst_a, true, false),
+    (v_acc_admin_b,   NULL,            'adm.b@beta.edu',  'Admin Beta', 'admin', v_inst_b, true, false),
+    (v_acc_rec_a,     v_uid_rec_a,     'rec.a@alphacorp.com', 'Recruiter Alpha', 'recruiter', NULL, true, false),
+    (v_acc_rec_b,     v_uid_rec_b,     'rec.b@betacorp.com', 'Recruiter Beta', 'recruiter', NULL, true, false),
+    (v_acc_plat_ops,  NULL,            'ops@phoenix.platform', 'Platform Ops', 'admin', NULL, true, false),
+    (v_acc_inactive,  NULL,            'inactive@alpha.edu', 'Inactive Account', 'admin', v_inst_a, false, false);
+
+  INSERT INTO public.platform_admins (account_id, can_replay_outbox, can_commit_global_rollback, granted_reason, is_active)
+  VALUES (v_acc_plat_ops, true, true, 'PG17 integration test fixture', true);
+
+  INSERT INTO public.students (
+    id, legacy_id, account_id, institution_id, full_name, class_label, stage_id,
+    date_of_birth, dob_verified, is_adult_eligible, consent_recruiter_discovery, email, is_active, is_demo
+  )
+  VALUES
+    (v_stu_adult, 'stu-a-adult', v_acc_stu_adult, v_inst_a, 'Aditi Alpha', 'B.Tech Year 4', 'stage_5_career_prep',
+     (CURRENT_DATE - INTERVAL '21 years')::date, true, true, true, 'adult.a@alpha.edu', true, false),
+    (v_stu_minor, 'stu-a-minor', v_acc_stu_minor, v_inst_a, 'Aarav Minor', 'Class 10', 'stage_2_9_10',
+     (CURRENT_DATE - INTERVAL '15 years')::date, true, false, false, 'minor.a@alpha.edu', true, false),
+    (v_stu_b, 'stu-b-other', v_acc_stu_b, v_inst_b, 'Bina Beta', 'Class 12', 'stage_3_11_12',
+     (CURRENT_DATE - INTERVAL '17 years')::date, false, false, false, 'stu.b@beta.edu', true, false);
+
+  INSERT INTO public.teachers (id, account_id, institution_id, full_name, email)
+  VALUES (v_tea_a, v_acc_teacher_a, v_inst_a, 'Meera Alpha', 'tea.a@alpha.edu');
+
+  INSERT INTO public.parents (id, account_id, full_name, email)
+  VALUES (v_par_a, v_acc_parent_a, 'Rajesh Parent', 'par.a@parent.in');
+
+  INSERT INTO public.counsellors (id, account_id, institution_id, full_name, email)
+  VALUES (v_cou_a, v_acc_couns_a, v_inst_a, 'Kavita Counsellor', 'cou.a@alpha.edu');
+
+  INSERT INTO public.recruiters (id, account_id, company_id, full_name, designation)
+  VALUES
+    (v_rec_a, v_acc_rec_a, v_comp_a, 'Recruiter Alpha', 'TA Lead'),
+    (v_rec_b, v_acc_rec_b, v_comp_b, 'Recruiter Beta', 'TA Lead');
+
+  INSERT INTO public.teacher_assignments (institution_id, teacher_id, student_id, assigned_by_account_id)
+  VALUES (v_inst_a, v_tea_a, v_stu_minor, v_acc_admin_a);
+
+  INSERT INTO public.counsellor_guidance_notes (institution_id, student_id, counsellor_id, note_text)
+  VALUES (v_inst_a, v_stu_adult, v_cou_a, 'Private counselling note — strictly invisible to recruiters/parents');
+
+  INSERT INTO public.guardian_links (institution_id, parent_id, student_id, link_role)
+  VALUES (v_inst_a, v_par_a, v_stu_minor, 'parent');
+
+  INSERT INTO public.certificates (
+    id, institution_id, student_id, issued_by_teacher_id, title, issuer, stage_label, credential_code
+  )
+  VALUES (
+    v_cert_a, v_inst_a, v_stu_adult, v_tea_a, 'Capstone Certificate', 'Alpha Academy', 'Stage 5', 'PHX-PG17-CERT-1'
+  );
+
+  INSERT INTO public.jobs (id, company_id, recruiter_id, created_by_account_id, title, description)
+  VALUES (v_job_a, v_comp_a, v_rec_a, v_acc_rec_a, 'Junior Backend Engineer', 'PostgreSQL & TS API role');
+
+  INSERT INTO public.applications (id, company_id, job_id, candidate_id, cover_note, match_score, status, created_at)
+  VALUES (v_app_a, v_comp_a, v_job_a, v_stu_adult, 'Confidential candidate cover note', 92, 'shortlisted', '2026-12-10T10:00:00Z');
+
+  INSERT INTO public.interviews (
+    id, company_id, application_id, job_id, candidate_id, scheduled_at, mode, interviewer, status, meeting_url, notes
+  )
+  VALUES (
+    v_int_a, v_comp_a, v_app_a, v_job_a, v_stu_adult, '2026-12-28T11:00:00Z',
+    'Portfolio Walkthrough', 'Priya Lead', 'scheduled', 'https://meet.example/pg17', 'Confidential interview notes'
+  );
+
+  INSERT INTO public.guardian_invites (
+    institution_id, student_id, code_hash, invited_parent_email, expires_at, issued_by_account_id
+  )
+  VALUES
+    (v_inst_b, v_stu_b, v_inv_hash1, 'par.a@parent.in', now() + interval '1 day', v_acc_stu_b),
+    (v_inst_a, v_stu_adult, v_inv_hash2, 'newparent@alpha.edu', now() + interval '1 day', v_acc_admin_a);
+
+  -- =========================================================================
+  -- TEST 1 & 2: Column-level grants & role blocks (42501 on authenticated/anon)
+  -- =========================================================================
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_stu_adult::text, true);
+
+  v_blocked := false;
+  BEGIN
+    PERFORM dob_verified FROM public.students WHERE id = v_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2a: authenticated was able to SELECT protected students.dob_verified column';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    UPDATE public.accounts SET primary_role = 'admin' WHERE id = v_acc_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2b: authenticated was able to UPDATE accounts.primary_role';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    PERFORM count(*) FROM public.account_credentials;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2c: authenticated had SELECT access to account_credentials';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 3 & 4: Cross-institution RLS & 6-role isolation
+  -- =========================================================================
+  -- Student Adult A only sees self (1 row), never Student B (Inst B) or Minor A
+  SELECT count(*) INTO v_count FROM public.students;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 3a: student role saw % students instead of strictly self (1)', v_count;
+  END IF;
+
+  -- Institution A admin sees only Institution A students (2), never Institution B (1)
+  PERFORM set_config('request.jwt.claim.sub', v_uid_admin_a::text, true);
+  SELECT count(*) INTO v_count FROM public.students WHERE institution_id = v_inst_b;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 3b: Institution A admin saw % Institution B students', v_count;
+  END IF;
+
+  -- Parent A sees only linked child Minor A, NOT Student B
+  PERFORM set_config('request.jwt.claim.sub', v_uid_parent_a::text, true);
+  SELECT count(*) INTO v_count FROM public.students;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 4a: parent saw % students before second invite redemption', v_count;
+  END IF;
+
+  -- Teacher A sees assigned Minor A, NOT Student Adult A
+  PERFORM set_config('request.jwt.claim.sub', v_uid_teacher_a::text, true);
+  SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_adult;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4b: teacher saw unassigned student', v_count;
+  END IF;
+
+  -- Counsellor A can read assigned Adult A note; Parent A cannot see counsellor notes
+  PERFORM set_config('request.jwt.claim.sub', v_uid_couns_a::text, true);
+  SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes WHERE student_id = v_stu_adult;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 4c: counsellor failed to read private note';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_parent_a::text, true);
+  SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4d: parent saw private counsellor note!';
+  END IF;
+
+  -- Recruiter B (Company B) sees ZERO Company A applications; Recruiter cannot SELECT raw applications table directly
+  PERFORM set_config('request.jwt.claim.sub', v_uid_rec_b::text, true);
+  SELECT count(*) INTO v_count FROM public.recruiter_application_views WHERE company_id = v_comp_a;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4e: Company B recruiter saw Company A applications';
+  END IF;
+
+  -- Recruiter A reads visible application before consent withdrawal
+  PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
+  SELECT status, visible_application_id, submitted_month
+  INTO v_status, v_vis_app_id, v_sub_month
+  FROM public.recruiter_application_views
+  WHERE job_id = v_job_a;
+  IF v_status <> 'shortlisted' OR v_vis_app_id IS DISTINCT FROM v_app_a OR v_sub_month IS NULL THEN
+    RAISE EXCEPTION 'FAIL Test 5a: visible recruiter application missing expected fields before withdrawal';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 14 (Client side): Audit-context GUC spoofing by authenticated user
+  -- =========================================================================
+  PERFORM set_config('app.actor_account_id', v_acc_admin_a::text, true);
+  PERFORM set_config('app.audit_reason', 'Forged client GUC attempt', true);
+  v_blocked := false;
+  BEGIN
+    UPDATE public.certificates SET revoked_at = now(), revocation_reason = 'Forged client revoke' WHERE id = v_cert_a;
+  EXCEPTION WHEN insufficient_privilege OR sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 14a: authenticated user bypassed certificate protection using spoofed GUCs!';
+  END IF;
+
+  -- =========================================================================
+  -- Switch to service_role for RPC, privacy withdrawal & audit-context tests
+  -- =========================================================================
+  RESET ROLE;
+  SET LOCAL ROLE service_role;
+
+  -- =========================================================================
+  -- TEST 5: Recruiter consent withdrawal masks ALL identifying fields incl. submitted_month
+  -- =========================================================================
+  PERFORM public.withdraw_recruiter_consent_atomic(v_stu_adult, v_acc_stu_adult, 'hash-ip', 'Student withdrew consent');
+
+  -- Verify recruiter A now sees redacted 'Consent Withdrawn' + NULL submitted_month / IDs / timestamps
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
+  SELECT status, visible_application_id, visible_candidate_id, visible_created_at, submitted_month
+  INTO v_status, v_vis_app_id, v_vis_cand_id, v_vis_created, v_sub_month
+  FROM public.recruiter_application_views
+  WHERE job_id = v_job_a;
+  IF v_status <> 'Consent Withdrawn'
+     OR v_vis_app_id IS NOT NULL
+     OR v_vis_cand_id IS NOT NULL
+     OR v_vis_created IS NOT NULL
+     OR v_sub_month IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL Test 5b: withdrawn application leaked identifying fields (status=%, submitted_month=%)', v_status, v_sub_month;
+  END IF;
+
+  SELECT status, mode, visible_scheduled_at
+  INTO v_int_status, v_int_mode, v_int_sched
+  FROM public.recruiter_interview_views
+  WHERE job_id = v_job_a;
+  IF v_int_status <> 'Consent Withdrawn' OR v_int_mode IS NOT NULL OR v_int_sched IS NOT NULL THEN
+    RAISE EXCEPTION 'FAIL Test 5c: withdrawn interview leaked fields (status=%, mode=%)', v_int_status, v_int_mode;
+  END IF;
+
+  -- Internal rows MUST be preserved intact for retention/audit
+  RESET ROLE;
+  SELECT count(*) INTO v_count FROM public.applications WHERE id = v_app_a AND status = 'shortlisted';
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 5d: internal application history was lost on withdrawal';
+  END IF;
+
+  SET LOCAL ROLE service_role;
+
+  -- Blocking recruiter shortlisting after withdrawal
+  v_blocked := false;
+  BEGIN
+    UPDATE public.applications SET status = 'offer_extended' WHERE id = v_app_a;
+  EXCEPTION WHEN sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 5e: recruiter advance allowed despite consent withdrawal!';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 6: Existing-parent multi-institution atomic invite redemption & double-spend prevention
+  -- =========================================================================
+  PERFORM public.redeem_guardian_invite_for_existing_parent_atomic(v_acc_parent_a, 'stu.b@beta.edu', v_inv_hash1);
+  SELECT count(*) INTO v_count FROM public.guardian_links WHERE parent_id = v_par_a AND revoked_at IS NULL;
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'FAIL Test 6a: expected 2 cross-institution guardian_links, found %', v_count;
+  END IF;
+
+  -- Double redemption MUST fail
+  v_blocked := false;
+  BEGIN
+    PERFORM public.redeem_guardian_invite_for_existing_parent_atomic(v_acc_parent_a, 'stu.b@beta.edu', v_inv_hash1);
+  EXCEPTION WHEN sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 6b: guardian invite allowed double redemption!';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 7, 8, 9, 10, 11: Outbox causal order, lease tokens, same-PID fencing, snapshot_sync & DLQ auth
+  -- =========================================================================
+  -- Clear initial consent outbox item or run sequence cleanly for a student outbox stream
+  INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
+  VALUES
+    (gen_random_uuid(), 'pg17-dup-v1', 'student', v_stu_minor::text, 1, 'upsert', jsonb_build_object('bio', 'v1')),
+    (gen_random_uuid(), 'pg17-missing-v3', 'student', v_stu_minor::text, 3, 'upsert', jsonb_build_object('bio', 'v3')),
+    (gen_random_uuid(), 'pg17-snap-1', 'phoenix_state', 'standby_global', 1, 'snapshot_sync', '{}'::jsonb);
+
+  -- Claim first batch as worker PID-100-A
+  SELECT * INTO v_outbox_row FROM public.claim_outbox_batch('pid-100', 1) LIMIT 1;
+  IF v_outbox_row.lease_token IS NULL THEN
+    RAISE EXCEPTION 'FAIL Test 7a: claim_outbox_batch did not assign CSPRNG lease_token';
+  END IF;
+
+  -- Stale / wrong lease token from identical worker name ('pid-100') MUST fail with 42501
+  v_blocked := false;
+  BEGIN
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', gen_random_uuid());
+  EXCEPTION WHEN sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 8: same-PID worker with wrong lease_token was allowed to apply event!';
+  END IF;
+
+  -- Legitimate lease succeeds
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  IF v_tx_res <> 'processed' THEN
+    RAISE EXCEPTION 'FAIL Test 7b: expected processed, got %', v_tx_res;
+  END IF;
+
+  -- Missing predecessor v3 (checkpoint is at 1, expected 2) MUST fail P0001
+  SELECT id INTO v_ev_missing FROM public.migration_sync_outbox WHERE idempotency_key = 'pg17-missing-v3';
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_missing;
+  SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_missing;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  EXCEPTION WHEN sqlstate 'P0001' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 9a: missing predecessor aggregate version (v3 before v2) was not rejected!';
+  END IF;
+
+  -- Mark missing-version event failed 10x -> dead_letter, verify ordinary admin denied & platform admin succeeds
+  UPDATE public.migration_sync_outbox SET attempt_count = 9 WHERE id = v_ev_missing;
+  PERFORM public.mark_outbox_event_result(v_ev_missing, 'pid-100', v_outbox_row.lease_token, false, 'Missing v2 predecessor');
+  v_ev_dlq := v_ev_missing;
+
+  v_blocked := false;
+  BEGIN
+    PERFORM public.replay_dead_letter_outbox_event(v_ev_dlq, v_acc_admin_a, 'School admin replay attempt');
+  EXCEPTION WHEN sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 11a: ordinary institution admin allowed to replay global dead-letter!';
+  END IF;
+
+  PERFORM public.replay_dead_letter_outbox_event(v_ev_dlq, v_acc_plat_ops, 'Authorized platform ops replay');
+
+  -- Duplicate version <= checkpoint returns skipped_stale_or_duplicate
+  INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
+  VALUES (gen_random_uuid(), 'pg17-dup-recheck', 'student', v_stu_minor::text, 1, 'upsert', jsonb_build_object('bio', 'dup'))
+  RETURNING id INTO v_ev_dup;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dup;
+  SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dup;
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  IF v_tx_res <> 'skipped_stale_or_duplicate' THEN
+    RAISE EXCEPTION 'FAIL Test 9b: duplicate aggregate version returned % instead of skipped_stale_or_duplicate', v_tx_res;
+  END IF;
+
+  -- Actual snapshot_sync standby write verifies real phoenix_state_standby persistence
+  SELECT id INTO v_ev_snap FROM public.migration_sync_outbox WHERE idempotency_key = 'pg17-snap-1';
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_snap;
+  SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_snap;
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  SELECT count(*) INTO v_count FROM public.phoenix_state_standby WHERE id = 'main' AND source_version = 1;
+  IF v_tx_res <> 'processed' OR v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 10: snapshot_sync did not write real row to phoenix_state_standby';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 14b/14c: Server-side Audit-Context spoofing & outbox verify_dob security
+  -- =========================================================================
+  -- Forged / inactive / bogus actor_account_id GUC must be REJECTED by phoenix_has_audit_context()
+  PERFORM set_config('app.actor_account_id', v_acc_inactive::text, true);
+  PERFORM set_config('app.audit_reason', 'Inactive actor bypass check', true);
+  IF public.phoenix_has_audit_context() THEN
+    RAISE EXCEPTION 'FAIL Test 14b: inactive account passed phoenix_has_audit_context()!';
+  END IF;
+
+  -- verify_dob outbox MUST reject student/non-admin/forged actor_account_id even if session GUC pre-set
+  PERFORM set_config('app.actor_account_id', v_acc_admin_a::text, true);
+  PERFORM set_config('app.audit_reason', 'Pre-set stale GUC on session', true);
+  INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
+  VALUES (
+    gen_random_uuid(), 'pg17-forged-dob', 'student', v_stu_b::text, 1, 'verify_dob',
+    jsonb_build_object('actor_account_id', v_acc_admin_a, 'dob_verified', true) -- Inst A admin trying to verify Inst B student!
+  )
+  RETURNING id INTO v_ev_dob;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dob;
+  SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dob;
+
+  v_blocked := false;
+  BEGIN
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  EXCEPTION WHEN sqlstate '42501' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 14c: cross-institution admin verify_dob succeeded via pre-set session GUC!';
+  END IF;
+
+  -- =========================================================================
+  -- TEST 12 & 13: Reverse-projection atomic conflict rollback & rate-limit blocking
+  -- =========================================================================
+  v_blocked := false;
+  BEGIN
+    PERFORM public.commit_reverse_projection_atomic(999, 1000, '{}'::jsonb, '[]'::jsonb, '[]'::jsonb, v_acc_plat_ops, 'Conflict rollback check');
+  EXCEPTION WHEN sqlstate '40001' THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 12a: reverse projection conflict did not fail 40001';
+  END IF;
+
+  v_rev_res := public.commit_reverse_projection_atomic(
+    101,
+    102,
+    jsonb_build_object('version', 2, 'revision', 102),
+    '[]'::jsonb,
+    '[]'::jsonb,
+    v_acc_plat_ops,
+    'Authorized PG17 reverse-projection rehearsal'
+  );
+  IF (v_rev_res->>'revision')::bigint <> 102 THEN
+    RAISE EXCEPTION 'FAIL Test 12b: reverse projection failed to advance revision to 102';
+  END IF;
+
+  -- Sequential rate limit check (concurrency tested in companion multi-session runner)
+  v_rl_res := public.check_and_record_rate_limit('pg17-rl-test', 2, 300, 300);
+  v_rl_res := public.check_and_record_rate_limit('pg17-rl-test', 2, 300, 300);
+  v_rl_res := public.check_and_record_rate_limit('pg17-rl-test', 2, 300, 300);
+  IF COALESCE((v_rl_res->>'allowed')::boolean, true) <> false THEN
+    RAISE EXCEPTION 'FAIL Test 13: rate limiter failed to block 3rd attempt cleanly';
+  END IF;
+
+  RAISE NOTICE 'ALL_PG17_INTEGRATION_ASSERTIONS_PASSED';
+END $$;

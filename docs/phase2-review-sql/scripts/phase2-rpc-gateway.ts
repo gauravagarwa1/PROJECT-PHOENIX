@@ -34,7 +34,7 @@ export interface RedactedRecruiterApplicationViewRow {
   visible_candidate_id: string | null;
   status: string;
   visible_created_at: string | null;
-  submitted_month: string;
+  submitted_month: string | null;
   visible_updated_at: string | null;
   is_profile_visible: boolean;
   candidate_display_label: string;
@@ -84,6 +84,23 @@ export interface Phase2RpcGatewayBackend {
     reason: string;
   }): Promise<Record<string, unknown>>;
   queryRedactedRecruiterApplications(companyId: string): Promise<RedactedRecruiterApplicationViewRow[]>;
+  queryRedactedRecruiterInterviews?(companyId: string): Promise<RedactedRecruiterInterviewViewRow[]>;
+}
+
+export interface RedactedRecruiterInterviewViewRow {
+  visible_interview_id: string | null;
+  company_id: string;
+  visible_application_id: string | null;
+  job_id: string;
+  visible_candidate_id: string | null;
+  visible_scheduled_at: string | null;
+  mode: string | null;
+  visible_interviewer: string | null;
+  status: string;
+  visible_meeting_url: string | null;
+  visible_notes: string;
+  is_profile_visible: boolean;
+  candidate_display_label: string;
 }
 
 /**
@@ -257,7 +274,7 @@ export async function listRecruiterApplicationsApiDto(
           visible_candidate_id: null,
           status: 'Consent Withdrawn',
           visible_created_at: null,
-          submitted_month: r.submitted_month,
+          submitted_month: null,
           visible_updated_at: null,
           is_profile_visible: false,
           candidate_display_label: 'Consent Withdrawn',
@@ -265,6 +282,36 @@ export async function listRecruiterApplicationsApiDto(
           visible_portfolio_slug: null,
           visible_match_score: null,
           visible_cover_note: '[Redacted — Consent Withdrawn]',
+        }
+  );
+}
+
+export async function listRecruiterInterviewsApiDto(
+  sessionToken: string | undefined,
+  backend: Phase2RpcGatewayBackend
+): Promise<RedactedRecruiterInterviewViewRow[]> {
+  const actor = await authenticateServerSessionForRpc(sessionToken, backend);
+  if (actor.role !== 'recruiter' || !actor.companyId || !backend.queryRedactedRecruiterInterviews) {
+    throw new RpcAuthorizationError('Forbidden: active company recruiter session required', 403);
+  }
+  const rows = await backend.queryRedactedRecruiterInterviews(actor.companyId);
+  return rows.map((r) =>
+    r.is_profile_visible
+      ? r
+      : {
+          visible_interview_id: null,
+          company_id: r.company_id,
+          visible_application_id: null,
+          job_id: r.job_id,
+          visible_candidate_id: null,
+          visible_scheduled_at: null,
+          mode: null,
+          visible_interviewer: null,
+          status: 'Consent Withdrawn',
+          visible_meeting_url: null,
+          visible_notes: '[Redacted — Consent Withdrawn]',
+          is_profile_visible: false,
+          candidate_display_label: 'Consent Withdrawn',
         }
   );
 }

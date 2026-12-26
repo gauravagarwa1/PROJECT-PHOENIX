@@ -36,10 +36,12 @@ import {
 import {
   Phase2RpcGatewayBackend,
   RedactedRecruiterApplicationViewRow,
+  RedactedRecruiterInterviewViewRow,
   RpcAuthorizationError,
   commitReverseProjectionAuthenticated,
   grantConsentAuthenticated,
   listRecruiterApplicationsApiDto,
+  listRecruiterInterviewsApiDto,
   redeemGuardianInviteAuthenticated,
   replayDeadLetterAuthenticated,
   withdrawConsentAuthenticated,
@@ -361,8 +363,10 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
 
     expect(m3).toContain("fn_block_recruiter_actions_without_consent");
     expect(m3).toContain("'phoenix_state_standby'");
+    expect(m3).toContain("IF public.phoenix_is_normal_client() THEN\n    RETURN false;\n  END IF;");
+    expect(m3).toContain("WHERE a.id = v_actor_uuid\n      AND a.is_active = true");
 
-    // Causal outbox + lease_token + real snapshot_sync + strict platform_admins only
+    // Causal outbox + lease_token + real snapshot_sync + strict platform_admins only + privacy + audit-context
     expect(m4).not.toContain("interval '30 seconds'");
     expect(m4).toContain("lease_token = gen_random_uuid()");
     expect(m4).toContain("apply_outbox_event_atomic(\n  p_event_id uuid,\n  p_worker_id text,\n  p_lease_token uuid\n)");
@@ -372,6 +376,12 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
     expect(m4).toContain("visible_application_id");
     expect(m4).toContain("visible_interview_id");
     expect(m4).toContain("ELSE 'Consent Withdrawn'\n  END AS status");
+    // Ensure submitted_month and interview mode are NULL when consent is withdrawn (no unmasked date/metadata leak)
+    expect(m4).toContain("THEN date_trunc('month', app.created_at)\n    ELSE NULL\n  END AS submitted_month");
+    expect(m4).toContain("THEN iv.mode\n    ELSE NULL\n  END AS mode");
+    // Ensure verify_dob NEVER trusts pre-existing GUCs or falls back to aggregate_id (student UUID)
+    expect(m4).not.toContain("COALESCE(v_row.payload->>'actor_account_id', v_row.aggregate_id)");
+    expect(m4).toContain("'OUTBOX_DOB_VERIFIED'");
   });
 });
 
@@ -841,17 +851,55 @@ describe("[In-Memory Simulation] Recruiter Full Redaction, Action Lockout & Plat
           : [
               {
                 ...sampleApp,
-                visible_application_id: null,
-                visible_candidate_id: null,
-                status: "Consent Withdrawn",
-                visible_created_at: null,
-                visible_updated_at: null,
+                visible_application_id: "should-be-masked",
+                visible_candidate_id: "should-be-masked",
+                status: "shortlisted",
+                visible_created_at: "2026-12-10T00:00:00.000Z",
+                submitted_month: "2026-12-01T00:00:00.000Z",
+                visible_updated_at: "2026-12-10T00:00:00.000Z",
                 is_profile_visible: false,
-                candidate_display_label: "Consent Withdrawn",
-                visible_skills: [],
-                visible_portfolio_slug: null,
-                visible_match_score: null,
-                visible_cover_note: "[Redacted — Consent Withdrawn]",
+                candidate_display_label: "Real Candidate Name",
+                visible_skills: ["SQL"],
+                visible_portfolio_slug: "real-slug",
+                visible_match_score: 92,
+                visible_cover_note: "Should be redacted",
+              },
+            ];
+      },
+      async queryRedactedRecruiterInterviews(companyId): Promise<RedactedRecruiterInterviewViewRow[]> {
+        return candidateConsented
+          ? [
+              {
+                visible_interview_id: "int-1",
+                company_id: companyId,
+                visible_application_id: "app-1",
+                job_id: "job-1",
+                visible_candidate_id: "stu-1",
+                visible_scheduled_at: "2026-12-20T10:00:00.000Z",
+                mode: "Portfolio Walkthrough",
+                visible_interviewer: "Lead",
+                status: "scheduled",
+                visible_meeting_url: "https://meet.example/1",
+                visible_notes: "Prepare rubric",
+                is_profile_visible: true,
+                candidate_display_label: "Aarav Graduate",
+              },
+            ]
+          : [
+              {
+                visible_interview_id: "leak-int",
+                company_id: companyId,
+                visible_application_id: "leak-app",
+                job_id: "job-1",
+                visible_candidate_id: "leak-stu",
+                visible_scheduled_at: "2026-12-20T10:00:00.000Z",
+                mode: "Portfolio Walkthrough",
+                visible_interviewer: "Lead",
+                status: "scheduled",
+                visible_meeting_url: "https://meet.example/1",
+                visible_notes: "Leaked note",
+                is_profile_visible: false,
+                candidate_display_label: "Leaked Name",
               },
             ];
       },
@@ -894,7 +942,11 @@ describe("[In-Memory Simulation] Recruiter Full Redaction, Action Lockout & Plat
     expect(beforeApps[0].status).toBe("shortlisted");
     expect(beforeApps[0].visible_application_id).toBe("app-1");
 
-    await withdrawConsentAuthenticated(stuToken, backend, { studentId: "stu-1", reason: "Opt out" });
+    await withdrawConsentAuthenticated(stuToken, backend, {
+      studentId: "stu-1",
+      reason: "Opt out",
+      untrustedActorAccountId: "acc-forged-attacker",
+    });
     const afterApps = await listRecruiterApplicationsApiDto(recToken, backend);
     expect(afterApps[0]).toEqual({
       visible_application_id: null,
@@ -903,7 +955,7 @@ describe("[In-Memory Simulation] Recruiter Full Redaction, Action Lockout & Plat
       visible_candidate_id: null,
       status: "Consent Withdrawn",
       visible_created_at: null,
-      submitted_month: "2026-12-01T00:00:00.000Z",
+      submitted_month: null,
       visible_updated_at: null,
       is_profile_visible: false,
       candidate_display_label: "Consent Withdrawn",
@@ -913,9 +965,40 @@ describe("[In-Memory Simulation] Recruiter Full Redaction, Action Lockout & Plat
       visible_cover_note: "[Redacted — Consent Withdrawn]",
     });
 
+    const afterInterviews = await listRecruiterInterviewsApiDto(recToken, backend);
+    expect(afterInterviews[0]).toEqual({
+      visible_interview_id: null,
+      company_id: "comp-1",
+      visible_application_id: null,
+      job_id: "job-1",
+      visible_candidate_id: null,
+      visible_scheduled_at: null,
+      mode: null,
+      visible_interviewer: null,
+      status: "Consent Withdrawn",
+      visible_meeting_url: null,
+      visible_notes: "[Redacted — Consent Withdrawn]",
+      is_profile_visible: false,
+      candidate_display_label: "Consent Withdrawn",
+    });
+
+    // Reject forged/spoofed actor audit-reason in dead-letter replay
+    await expect(
+      replayDeadLetterAuthenticated(platformOpsToken, backend, {
+        eventId: "ev-1",
+        reason: "ok",
+        untrustedOperatorId: "acc-forged-attacker",
+      })
+    ).rejects.toThrow(RpcAuthorizationError);
+
     // Non-recruiter cannot access recruiter API DTO; existing parent uses verified session actorId
     await expect(listRecruiterApplicationsApiDto(instAdminToken, backend)).rejects.toThrow(RpcAuthorizationError);
-    await redeemGuardianInviteAuthenticated(parentToken, backend, { studentEmail: "c2@inst2.edu", inviteCodeHash: "a".repeat(64) });
+    await expect(listRecruiterInterviewsApiDto(instAdminToken, backend)).rejects.toThrow(RpcAuthorizationError);
+    await redeemGuardianInviteAuthenticated(parentToken, backend, {
+      studentEmail: "c2@inst2.edu",
+      inviteCodeHash: "a".repeat(64),
+      untrustedClaimedParentId: "acc-forged-parent",
+    });
     await grantConsentAuthenticated(stuToken, backend, { studentId: "stu-1" });
     expect(calledOps).toEqual([
       "replay:acc-platform-ops",

@@ -55,13 +55,41 @@ $$;
 
 CREATE OR REPLACE FUNCTION public.phoenix_has_audit_context()
 RETURNS boolean
-LANGUAGE sql
+LANGUAGE plpgsql
 STABLE
 SECURITY INVOKER
 SET search_path = ''
 AS $$
-  SELECT nullif(current_setting('app.actor_account_id', true), '') IS NOT NULL
-     AND nullif(current_setting('app.audit_reason', true), '') IS NOT NULL;
+DECLARE
+  v_actor_raw text;
+  v_actor_uuid uuid;
+  v_reason text;
+BEGIN
+  -- Normal clients can NEVER satisfy privileged audit context by spoofing session GUCs.
+  IF public.phoenix_is_normal_client() THEN
+    RETURN false;
+  END IF;
+
+  v_actor_raw := NULLIF(trim(COALESCE(current_setting('app.actor_account_id', true), '')), '');
+  v_reason := NULLIF(trim(COALESCE(current_setting('app.audit_reason', true), '')), '');
+
+  IF v_actor_raw IS NULL OR v_reason IS NULL OR length(v_reason) < 5 THEN
+    RETURN false;
+  END IF;
+
+  BEGIN
+    v_actor_uuid := v_actor_raw::uuid;
+  EXCEPTION WHEN others THEN
+    RETURN false;
+  END;
+
+  RETURN EXISTS (
+    SELECT 1
+    FROM public.accounts a
+    WHERE a.id = v_actor_uuid
+      AND a.is_active = true
+  );
+END;
 $$;
 
 CREATE OR REPLACE FUNCTION public.phoenix_compute_adult_eligibility(
@@ -373,8 +401,9 @@ BEGIN
   END IF;
 
   IF NEW.revoked_at IS NOT NULL AND NOT public.phoenix_is_migration_runner() THEN
-    IF NOT public.phoenix_has_audit_context() THEN
-      RAISE EXCEPTION 'Certificate revocation requires audited actor and reason context'
+    IF NOT public.phoenix_has_audit_context()
+       OR length(trim(COALESCE(NEW.revocation_reason, ''))) < 5 THEN
+      RAISE EXCEPTION 'Certificate revocation requires verified active actor audit context and revocation reason'
         USING ERRCODE = '42501';
     END IF;
   END IF;

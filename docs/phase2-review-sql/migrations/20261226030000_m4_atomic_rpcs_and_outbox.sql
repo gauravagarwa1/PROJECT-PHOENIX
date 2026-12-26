@@ -303,6 +303,10 @@ BEGIN
     RAISE EXCEPTION 'Unauthorized recruiter consent withdrawal attempt' USING ERRCODE = '42501';
   END IF;
 
+  -- Bind transaction-local audit context from server-verified actor (never trust stale session GUCs)
+  PERFORM set_config('app.actor_account_id', p_actor_account_id::text, true);
+  PERFORM set_config('app.audit_reason', COALESCE(NULLIF(trim(p_reason), ''), 'Verified consent withdrawal'), true);
+
   UPDATE public.students
   SET consent_recruiter_discovery = false,
       last_projected_version = v_new_ver
@@ -410,6 +414,9 @@ BEGIN
     RAISE EXCEPTION 'Student does not satisfy verified 18+ Stage 4..6 eligibility for recruiter consent' USING ERRCODE = '42501';
   END IF;
 
+  PERFORM set_config('app.actor_account_id', p_actor_account_id::text, true);
+  PERFORM set_config('app.audit_reason', 'Verified student recruiter consent opt-in', true);
+
   UPDATE public.students
   SET consent_recruiter_discovery = true,
       last_projected_version = v_new_ver
@@ -428,6 +435,24 @@ BEGIN
     p_actor_account_id::text,
     p_actor_account_id,
     p_ip_hash
+  );
+
+  INSERT INTO public.audit_logs (
+    id, actor_user_id, actor_role, actor_account_id, institution_id,
+    action, target_type, target_id, audit_reason, source_stage, metadata
+  )
+  VALUES (
+    'audit_' || gen_random_uuid()::text,
+    p_actor_account_id::text,
+    'student',
+    p_actor_account_id,
+    v_inst_id,
+    'RECRUITER_CONSENT_GRANTED',
+    'student',
+    p_student_id::text,
+    'Verified student recruiter consent opt-in',
+    'relational_rpc',
+    jsonb_build_object('student_id', p_student_id)
   );
 
   RETURN jsonb_build_object(
@@ -504,7 +529,15 @@ SELECT
     THEN app.created_at
     ELSE NULL
   END AS visible_created_at,
-  date_trunc('month', app.created_at) AS submitted_month,
+  CASE
+    WHEN COALESCE(pcp.is_discoverable, false) = true
+     AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
+     AND COALESCE(s.consent_recruiter_discovery, false) = true
+     AND COALESCE(s.is_active, false) = true
+     AND COALESCE(s.is_demo, false) = false
+    THEN date_trunc('month', app.created_at)
+    ELSE NULL
+  END AS submitted_month,
   CASE
     WHEN COALESCE(pcp.is_discoverable, false) = true
      AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
@@ -627,7 +660,16 @@ SELECT
     ) THEN iv.scheduled_at
     ELSE NULL
   END AS visible_scheduled_at,
-  iv.mode,
+  CASE
+    WHEN (
+      COALESCE(pcp.is_discoverable, false) = true
+      AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
+      AND COALESCE(s.consent_recruiter_discovery, false) = true
+      AND COALESCE(s.is_active, false) = true
+      AND COALESCE(s.is_demo, false) = false
+    ) THEN iv.mode
+    ELSE NULL
+  END AS mode,
   CASE
     WHEN (
       COALESCE(pcp.is_discoverable, false) = true
@@ -867,6 +909,12 @@ DECLARE
   v_cp_ver bigint := 0;
   v_affected integer := 0;
   v_standby_payload jsonb;
+  v_actor_text text;
+  v_actor_uuid uuid;
+  v_actor_role text;
+  v_student_inst uuid;
+  v_audit_reason text;
+  v_dob_actor_ok boolean := false;
 BEGIN
   SELECT * INTO v_row FROM public.migration_sync_outbox WHERE id = p_event_id FOR UPDATE;
   IF v_row.id IS NULL THEN
@@ -912,10 +960,50 @@ BEGIN
         RAISE EXCEPTION 'Outbox target student % not found (0 rows affected)', v_row.aggregate_id USING ERRCODE = 'P0002';
       END IF;
     WHEN 'verify_dob' THEN
-      IF NOT public.phoenix_has_audit_context() THEN
-        PERFORM set_config('app.actor_account_id', COALESCE(v_row.payload->>'actor_account_id', v_row.aggregate_id), true);
-        PERFORM set_config('app.audit_reason', 'Outbox verify_dob atomic replay', true);
+      -- Strictly validate and bind verified actor_account_id from outbox payload (NEVER trust pre-set session GUCs or fall back to student_id)
+      v_actor_text := NULLIF(trim(COALESCE(v_row.payload->>'actor_account_id', '')), '');
+      v_audit_reason := COALESCE(
+        NULLIF(trim(COALESCE(v_row.payload->>'audit_reason', '')), ''),
+        'Outbox verify_dob atomic replay'
+      );
+      IF v_actor_text IS NULL OR length(v_audit_reason) < 5 THEN
+        RAISE EXCEPTION 'Outbox verify_dob requires valid actor_account_id and audit_reason (>= 5 chars)'
+          USING ERRCODE = '42501';
       END IF;
+      BEGIN
+        v_actor_uuid := v_actor_text::uuid;
+      EXCEPTION WHEN others THEN
+        RAISE EXCEPTION 'Outbox verify_dob actor_account_id is not a valid UUID'
+          USING ERRCODE = '42501';
+      END;
+
+      SELECT s.institution_id INTO v_student_inst
+      FROM public.students s
+      WHERE s.id = v_row.aggregate_id::uuid;
+      IF v_student_inst IS NULL THEN
+        RAISE EXCEPTION 'Outbox target student % not found (0 rows affected)', v_row.aggregate_id USING ERRCODE = 'P0002';
+      END IF;
+
+      SELECT a.primary_role,
+             (
+               (a.primary_role IN ('admin', 'teacher', 'counsellor') AND a.institution_id = v_student_inst)
+               OR EXISTS (
+                 SELECT 1 FROM public.platform_admins pa
+                 WHERE pa.account_id = a.id AND pa.is_active = true
+               )
+             )
+      INTO v_actor_role, v_dob_actor_ok
+      FROM public.accounts a
+      WHERE a.id = v_actor_uuid AND a.is_active = true;
+
+      IF NOT COALESCE(v_dob_actor_ok, false) THEN
+        RAISE EXCEPTION 'Outbox verify_dob rejected: actor % lacks active authority for student institution', v_actor_uuid
+          USING ERRCODE = '42501';
+      END IF;
+
+      PERFORM set_config('app.actor_account_id', v_actor_uuid::text, true);
+      PERFORM set_config('app.audit_reason', v_audit_reason, true);
+
       UPDATE public.students
       SET dob_verified = COALESCE((v_row.payload->>'dob_verified')::boolean, false),
           date_of_birth = COALESCE((v_row.payload->>'date_of_birth')::date, date_of_birth),
@@ -925,6 +1013,27 @@ BEGIN
       IF v_affected = 0 THEN
         RAISE EXCEPTION 'Outbox target student % not found (0 rows affected)', v_row.aggregate_id USING ERRCODE = 'P0002';
       END IF;
+
+      INSERT INTO public.audit_logs (
+        id, actor_user_id, actor_role, actor_account_id, institution_id,
+        action, target_type, target_id, audit_reason, source_stage, metadata
+      )
+      VALUES (
+        'audit_' || gen_random_uuid()::text,
+        v_actor_uuid::text,
+        v_actor_role,
+        v_actor_uuid,
+        v_student_inst,
+        'OUTBOX_DOB_VERIFIED',
+        'student',
+        v_row.aggregate_id,
+        v_audit_reason,
+        'outbox_worker',
+        jsonb_build_object(
+          'outbox_event_id', p_event_id,
+          'dob_verified', COALESCE((v_row.payload->>'dob_verified')::boolean, false)
+        )
+      );
     WHEN 'upsert' THEN
       IF v_row.aggregate_type = 'account' THEN
         UPDATE public.accounts

@@ -29,13 +29,21 @@
   - `accounts`: `primary_role`, `institution_id`, `is_active`, `is_demo`, `email`, `auth_user_id`, `legacy_id`
   - `students`: `date_of_birth`, `dob_verified`, `is_adult_eligible`, `consent_recruiter_discovery`, `institution_id`, `is_demo`, `guidance_reason`, `roll_number`, `email`
 - [ ] **Server-Only Secret Isolation:** Verify `PUBLIC`, `anon`, and `authenticated` hold **ZERO** privileges (`SELECT`/`INSERT`/`UPDATE`/`DELETE`/`EXECUTE`) on `account_credentials`, `guardian_invites`, `password_resets`, `revoked_sessions`, `login_rate_limits`, `migration_sync_outbox`, `platform_admins`, and RPCs.
-- [ ] **Role Helper & Audit Context Validation:** Verify triggers allow `postgres` / `supabase_admin` migrations cleanly, block `authenticated`/`anon` tampering (`42501`), and require `app.actor_account_id` + `revocation_reason` for one-time `certificates` revocation by `service_role`.
-- [ ] **Consent Withdrawal View Check:** Verify `recruiter_application_views` returns `candidate_display_name = 'Consent Withdrawn'`, empty `skills`/`portfolio`/`cover_note`, and `0` rows on discovery/submissions/certificates immediately after withdrawal.
+- [ ] **Role Helper & Audit Context Validation:** Verify `phoenix_has_audit_context()` rejects `anon`/`authenticated` clients, invalid UUIDs, inactive accounts, and `< 5`-char reasons; verify `apply_outbox_event_atomic` (`verify_dob`) rejects forged/cross-tenant actors and writes `OUTBOX_DOB_VERIFIED` to `audit_logs`; verify one-time `certificates` revocation requires active audited actor + `revocation_reason`.
+- [ ] **Consent Withdrawal View Check:** Verify `recruiter_application_views` returns `status = 'Consent Withdrawn'`, `candidate_display_label = 'Consent Withdrawn'`, `visible_application_id = NULL`, `visible_candidate_id = NULL`, `visible_created_at = NULL`, `submitted_month = NULL`, `visible_updated_at = NULL`, `visible_skills = '[]'`, `visible_portfolio_slug = NULL`, and `recruiter_interview_views` returns `mode = NULL` and `visible_scheduled_at = NULL` immediately after withdrawal.
 
 ---
 
-## 4. Transactional Outbox, Rollback Fidelity & Security Regression Gates (Staging)
+## 4. Validation Gate Separation, PostgreSQL 17 Harness & Staging Prerequisites
 
-- [ ] Pass all **19** automated security, privilege, concurrency, outbox (out-of-order + duplicate delivery + stale-lock reclaim + dead-letter), and atomic rollback tests on an isolated staging clone.
+### Completed Locally (Offline Only — Not Live PostgreSQL Proof)
+- **Static SQL Checks:** [`src/__tests__/phase2Implementation.test.ts`](../src/__tests__/phase2Implementation.test.ts) validates balanced parens/quotes/transactions, `SET search_path = ''`, zero `DROP TABLE`/`SECURITY DEFINER`, causal outbox rules, lease tokens, privacy masking (`submitted_month`, `mode`), and hardened audit-context checks.
+- **In-Memory Simulations:** Validates S1 backfill parity (`40` populated tables + profile-only null `account_id`), S2 worker lease/version/dead-letter simulation, S3 reverse-projection rollback simulation, and S4 gateway DTO redaction.
+
+### Not Yet Executed (Blocked Locally — Required Prerequisite Before Staging)
+- [ ] **Disposable PostgreSQL 17 Integration Suite (`docs/phase2-review-sql/postgres-integration/`):** Run `run-pg17-tests.sh` or `run-pg17-tests.ps1` against `postgres:17.12-alpine` (`docker-compose.postgres17.yml` or `PHOENIX_PG_TEST_URL`) verifying all 14 live DB scenarios (blocked on this workstation due to missing Docker / `psql`).
+
+### Staging Rehearsal Gates (Required Before Any Production Sign-Off; Phase 2 Is NOT Production-Ready)
+- [ ] Pass all automated security, privilege, concurrency, outbox (out-of-order + duplicate delivery + stale-lock reclaim + dead-letter), and atomic rollback tests on an isolated Supabase staging clone.
 - [ ] Verify multi-institution parent records (`guardian_links` across >= 2 institutions) survive reverse-projection into `guardian_links_rollback_archive` + primary `ParentProfile` cleanly during Tier 2 rollback rehearsal, with parity report & documented fallback UI behavior signed off.
 - [ ] Run `get_advisors(security)` and `get_advisors(performance)` on staging (`0` security findings) and record **Measured Staging RPO** and **Measured Staging RTO**.
