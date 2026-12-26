@@ -41,7 +41,7 @@ echo "[PG17] Server version:" | tee "${LOG_DIR}/00_env.log"
 run_psql -v ON_ERROR_STOP=1 -At -c "SELECT version();" | tee -a "${LOG_DIR}/00_env.log"
 
 echo "[PG17] Applying supabase test shim..."
-run_psql -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/00_supabase_test_shim.sql" > "${LOG_DIR}/01_shim.log" 2>&1
+run_psql -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/00_supabase_test_shim.sql" 2>&1 | tee "${LOG_DIR}/01_shim.log"
 
 echo "[PG17] Applying M1..M4 review migrations..."
 idx=2
@@ -51,7 +51,7 @@ for f in \
   "${SQL_DIR}/20261226020000_m3_grants_triggers_indexes_rls.sql" \
   "${SQL_DIR}/20261226030000_m4_atomic_rpcs_and_outbox.sql"; do
   echo "  -> $f"
-  run_psql -v ON_ERROR_STOP=1 < "$f" > "${LOG_DIR}/0${idx}_$(basename "$f").log" 2>&1
+  run_psql -v ON_ERROR_STOP=1 < "$f" 2>&1 | tee "${LOG_DIR}/0${idx}_$(basename "$f").log"
   idx=$((idx + 1))
 done
 

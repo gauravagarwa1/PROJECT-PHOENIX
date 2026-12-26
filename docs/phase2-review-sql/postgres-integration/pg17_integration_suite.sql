@@ -230,7 +230,7 @@ BEGIN
   PERFORM set_config('request.jwt.claim.sub', v_uid_teacher_a::text, true);
   SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_adult;
   IF v_count <> 0 THEN
-    RAISE EXCEPTION 'FAIL Test 4b: teacher saw unassigned student', v_count;
+    RAISE EXCEPTION 'FAIL Test 4b: teacher saw % unassigned student', v_count;
   END IF;
 
   -- Counsellor A can read assigned Adult A note; Parent A cannot see counsellor notes
