@@ -166,8 +166,11 @@ export function assertStagingMigrationEnv(
     }
   }
 
+  const isPlaceholder = (val: string) =>
+    !val || val.startsWith('<') || val.startsWith('your-') || val.includes('replace-with-');
+
   const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim() ?? '';
-  if (!serviceRoleKey || serviceRoleKey.startsWith('your-') || serviceRoleKey.length < 20) {
+  if (isPlaceholder(serviceRoleKey) || serviceRoleKey.length < 20) {
     throw new StagingEnvironmentSafetyError(
       'MISSING_SERVICE_ROLE_KEY',
       `[${options.operation}] Refused: valid server-only SUPABASE_SERVICE_ROLE_KEY is required.`
@@ -175,7 +178,13 @@ export function assertStagingMigrationEnv(
   }
 
   const anonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() ?? '';
-  if (anonKey && serviceRoleKey === anonKey) {
+  if (isPlaceholder(anonKey) || anonKey.length < 20) {
+    throw new StagingEnvironmentSafetyError(
+      'CREDENTIAL_SEPARATION_VIOLATION',
+      `[${options.operation}] Refused: valid public NEXT_PUBLIC_SUPABASE_ANON_KEY is required.`
+    );
+  }
+  if (serviceRoleKey === anonKey) {
     throw new StagingEnvironmentSafetyError(
       'CREDENTIAL_SEPARATION_VIOLATION',
       `[${options.operation}] Refused: SUPABASE_SERVICE_ROLE_KEY must be distinct from NEXT_PUBLIC_SUPABASE_ANON_KEY.`

@@ -19,6 +19,15 @@ import {
   type RelationalSnapshotJson,
   type ReverseExportAdapter,
 } from '../../docs/phase2-review-sql/scripts/export-relational-to-phoenix-state';
+import {
+  parseEnvFileContent,
+  runStagingPreflight,
+} from '../../docs/phase2-review-sql/scripts/staging-preflight';
+import {
+  runReadOnlyStagingCheck,
+  validateReadOnlyPostgresTarget,
+  type ReadOnlyConnectivityAdapter,
+} from '../../docs/phase2-review-sql/scripts/staging-connectivity-check';
 
 const VALID_STAGING_ENV: Record<string, string | undefined> = {
   PHOENIX_ENV: 'staging',
@@ -349,5 +358,127 @@ describe('Phase 2 Controlled Staging Environment Safety & Operational Guards', (
     expect(serialized).not.toContain('abc123');
     expect(serialized).not.toContain('postgresql://');
     expect(cleaned.sourceRevision).toBe(101);
+  });
+
+  it('preflight validates all 13 staging/production separation rules, never leaks credentials, and executes zero DB/network calls', async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const synthEnv: Record<string, string | undefined> = {
+      PHOENIX_ENV: 'staging',
+      PHOENIX_STAGING_PROJECT_REF: 'stgphoenixsynth02',
+      SUPABASE_URL: 'https://stgphoenixsynth02.supabase.co',
+      NEXT_PUBLIC_SUPABASE_URL: 'https://stgphoenixsynth02.supabase.co',
+      NEXT_PUBLIC_SUPABASE_ANON_KEY: 'synth_anon_key_value_not_real_1234567890',
+      SUPABASE_SERVICE_ROLE_KEY: 'synth_service_role_value_not_real_0987654321',
+      PHOENIX_AUTH_SECRET: 'synth_auth_secret_32_plus_chars_1234567890',
+    };
+
+    // Pass check & confirm secrets never appear in preflight JSON output AND zero fetch calls made
+    const passReport = runStagingPreflight(synthEnv);
+    expect(passReport.ok).toBe(true);
+    expect(passReport.databaseConnected).toBe(false);
+    expect(passReport.credentialSeparationPassed).toBe(true);
+    expect(passReport.productionUrlsDiffer).toBe(true);
+    expect(passReport.projectRef).toBe('stgphoenixsynth02');
+    expect(passReport.supabaseHostname).toBe('stgphoenixsynth02.supabase.co');
+    expect(passReport.credentialsConfigured).toEqual({
+      serviceRoleKey: true,
+      anonKey: true,
+      authSecret: true,
+    });
+    const passSerialized = JSON.stringify(passReport);
+    expect(passSerialized).not.toContain('synth_service_role_value_not_real_0987654321');
+    expect(passSerialized).not.toContain('synth_anon_key_value_not_real_1234567890');
+    expect(passSerialized).not.toContain('synth_auth_secret_32_plus_chars_1234567890');
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Verify all rejection cases never leak secrets in error strings
+    const failureCases: Array<[string, Record<string, string | undefined>]> = [
+      ['1. Production project ref in allowlist', { ...synthEnv, PHOENIX_STAGING_PROJECT_REF: 'fiqfszrqwyjngkolcdoy', SUPABASE_URL: 'https://fiqfszrqwyjngkolcdoy.supabase.co' }],
+      ['2. Missing staging project ref', { ...synthEnv, PHOENIX_STAGING_PROJECT_REF: '' }],
+      ['3. Missing env variable (SUPABASE_URL)', { ...synthEnv, SUPABASE_URL: undefined }],
+      ['4. Incorrect environment (production)', { ...synthEnv, PHOENIX_ENV: 'production' }],
+      ['5. Production URL rejected', { ...synthEnv, SUPABASE_URL: 'https://fiqfszrqwyjngkolcdoy.supabase.co' }],
+      ['6. URL/reference mismatch', { ...synthEnv, NEXT_PUBLIC_SUPABASE_URL: 'https://otherref999.supabase.co' }],
+      ['7. Missing service role key', { ...synthEnv, SUPABASE_SERVICE_ROLE_KEY: '' }],
+      ['8. Service role equals anon key', { ...synthEnv, SUPABASE_SERVICE_ROLE_KEY: synthEnv.NEXT_PUBLIC_SUPABASE_ANON_KEY }],
+      ['9. Public service role key set', { ...synthEnv, NEXT_PUBLIC_SUPABASE_SERVICE_ROLE_KEY: 'synth_secret_exposed' }],
+      ['10. Placeholder staging reference', { ...synthEnv, PHOENIX_STAGING_PROJECT_REF: '<your-staging-project-ref>' }],
+    ];
+
+    for (const [, badEnv] of failureCases) {
+      const failReport = runStagingPreflight(badEnv);
+      expect(failReport.ok).toBe(false);
+      expect(failReport.databaseConnected).toBe(false);
+      const outStr = JSON.stringify(failReport);
+      expect(outStr).not.toContain('synth_service_role_value_not_real_0987654321');
+      expect(outStr).not.toContain('synth_anon_key_value_not_real_1234567890');
+      expect(outStr).not.toContain('synth_secret_exposed');
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Parse `.env.staging.example` placeholders and verify preflight refuses placeholder template cleanly
+    const exampleEnv = parseEnvFileContent(
+      fs.readFileSync(path.join(process.cwd(), '.env.staging.example'), 'utf-8')
+    );
+    const exampleReport = runStagingPreflight(exampleEnv);
+    expect(exampleReport.ok).toBe(false);
+
+    // 12 & 13: Read-only connectivity refuses unapproved/production projects BEFORE touching adapter
+    const querySpy = vi.fn(async () => ({
+      serverVersion: 'PostgreSQL 17.12',
+      currentDatabase: 'postgres',
+    }));
+    const pingSpy = vi.fn(async () => ({ reachable: true, status: 200 }));
+    const mockAdapter: ReadOnlyConnectivityAdapter = {
+      queryPostgresVersionAndDb: querySpy,
+      probeAnonRestRoot: pingSpy,
+    };
+
+    const blockedCheck = await runReadOnlyStagingCheck(
+      {
+        ...synthEnv,
+        PHOENIX_STAGING_PROJECT_REF: 'fiqfszrqwyjngkolcdoy',
+        SUPABASE_URL: 'https://fiqfszrqwyjngkolcdoy.supabase.co',
+        STAGING_READONLY_DATABASE_URL: 'postgresql://readonly:pw@db.fiqfszrqwyjngkolcdoy.supabase.co:5432/postgres',
+      },
+      mockAdapter
+    );
+    expect(blockedCheck.ok).toBe(false);
+    expect(blockedCheck.mode).toBe('blocked');
+    expect(querySpy).not.toHaveBeenCalled();
+    expect(pingSpy).not.toHaveBeenCalled();
+
+    // Read-only Postgres host mismatch refused cleanly
+    expect(() =>
+      validateReadOnlyPostgresTarget(
+        'postgresql://ro:pw@db.fiqfszrqwyjngkolcdoy.supabase.co:5432/postgres',
+        'stgphoenixsynth02'
+      )
+    ).toThrowError(/blocked production reference/);
+
+    // Read-only PostgreSQL query executes cleanly on allowlisted staging ref
+    const pgCheck = await runReadOnlyStagingCheck(
+      {
+        ...synthEnv,
+        STAGING_READONLY_DATABASE_URL: 'postgresql://ro_user:pw@db.stgphoenixsynth02.supabase.co:5432/postgres',
+      },
+      mockAdapter
+    );
+    expect(pgCheck.ok).toBe(true);
+    expect(pgCheck.mode).toBe('postgres-readonly');
+    expect(pgCheck.serverVersion).toBe('PostgreSQL 17.12');
+    expect(pgCheck.currentDatabase).toBe('postgres');
+    expect(querySpy).toHaveBeenCalledTimes(1);
+
+    // Without STAGING_READONLY_DATABASE_URL, falls back strictly to anon REST ping with explicit limitation note
+    const restPingCheck = await runReadOnlyStagingCheck(synthEnv, mockAdapter);
+    expect(restPingCheck.ok).toBe(true);
+    expect(restPingCheck.mode).toBe('rest-anon-ping');
+    expect(restPingCheck.limitation).toContain('STAGING_READONLY_DATABASE_URL');
+    expect(pingSpy).toHaveBeenCalledTimes(1);
+
+    vi.unstubAllGlobals();
   });
 });
