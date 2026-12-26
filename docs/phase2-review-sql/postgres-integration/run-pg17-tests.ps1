@@ -61,11 +61,11 @@ try {
     psql $PgUrl -v ON_ERROR_STOP=1 -c $InsertInviteSql
   }
 
-  $Sql1 = "BEGIN; SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('parent.race.one@example.in', 'Priya Sharma', 'scrypt`$race1`$0123456789abcdef0123456789abcdef', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100001'); COMMIT;"
-  $Sql2 = "BEGIN; SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('parent.race.two@example.in', 'Rohan Verma', 'scrypt`$race2`$fedcba9876543210fedcba9876543210', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100002'); COMMIT;"
+  $Sql1 = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT public.register_verified_parent_atomic('parent.race.one@example.in', 'Priya Sharma', 'scrypt`$race1`$0123456789abcdef0123456789abcdef', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100001');`nCOMMIT;"
+  $Sql2 = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT public.register_verified_parent_atomic('parent.race.two@example.in', 'Rohan Verma', 'scrypt`$race2`$fedcba9876543210fedcba9876543210', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100002');`nCOMMIT;"
 
-  $Job1 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $s } else { psql $d -v ON_ERROR_STOP=1 -c $s }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql1, $PgUrl
-  $Job2 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $s } else { psql $d -v ON_ERROR_STOP=1 -c $s }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql2, $PgUrl
+  $Job1 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { $s | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -q } else { $s | psql $d -v ON_ERROR_STOP=1 -q }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql1, $PgUrl
+  $Job2 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { $s | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -q } else { $s | psql $d -v ON_ERROR_STOP=1 -q }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql2, $PgUrl
 
   Wait-Job $Job1, $Job2 | Out-Null
   $ExitCodes = @((Receive-Job $Job1 | Select-Object -Last 1), (Receive-Job $Job2 | Select-Object -Last 1))
@@ -81,11 +81,11 @@ try {
     param($u, $c, $d, $bucket)
     $rows = @()
     for ($i = 0; $i -lt 4; $i++) {
-      $sql = "BEGIN; SET LOCAL ROLE service_role; SELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null') FROM (SELECT public.check_and_record_rate_limit('$bucket', 5, 300, 300) AS res) q; COMMIT;"
+      $sql = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null') FROM (SELECT public.check_and_record_rate_limit('$bucket', 5, 300, 300) AS res) q;`nCOMMIT;"
       if ($u) {
-        $rows += (docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -At -c $sql)
+        $rows += ($sql | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -At -q)
       } else {
-        $rows += (psql $d -v ON_ERROR_STOP=1 -At -c $sql)
+        $rows += ($sql | psql $d -v ON_ERROR_STOP=1 -At -q)
       }
     }
     return $rows

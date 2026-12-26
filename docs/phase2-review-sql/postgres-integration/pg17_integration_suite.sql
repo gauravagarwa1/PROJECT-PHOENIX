@@ -459,11 +459,15 @@ BEGIN
 
   PERFORM public.replay_dead_letter_outbox_event(v_ev_dlq, v_acc_plat_ops, 'Authorized platform ops replay');
 
-  -- Duplicate version <= checkpoint returns skipped_stale_or_duplicate
-  INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
-  VALUES (gen_random_uuid(), 'pg17-dup-recheck', 'student', v_stu_minor::text, 1, 'upsert', jsonb_build_object('bio', 'dup'))
+  -- Duplicate version <= checkpoint returns skipped_stale_or_duplicate (reuse existing v1 row per UNIQUE agg/ver constraint)
+  UPDATE public.migration_sync_outbox
+  SET status = 'processing',
+      processed_at = NULL,
+      locked_by = 'worker-pid-100',
+      locked_at = now(),
+      lease_token = gen_random_uuid()
+  WHERE idempotency_key = 'pg17-dup-v1'
   RETURNING id INTO v_ev_dup;
-  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'worker-pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dup;
   SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dup;
   v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   IF v_tx_res <> 'skipped_stale_or_duplicate' THEN

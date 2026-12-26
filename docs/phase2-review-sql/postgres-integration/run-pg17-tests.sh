@@ -69,34 +69,34 @@ run_psql -v ON_ERROR_STOP=1 -c "
   VALUES ('11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666601', '${RACE_HASH}', '*', now() + interval '1 day', '44444444-4444-4444-8444-444444444407');
 " > "${LOG_DIR}/07_invite_seed.log" 2>&1
 
-run_psql -v ON_ERROR_STOP=1 -c "
-  BEGIN;
-  SET LOCAL ROLE service_role;
-  SELECT public.register_verified_parent_atomic(
-    'parent.race.one@example.in',
-    'Priya Sharma',
-    'scrypt\$race1\$0123456789abcdef0123456789abcdef',
-    'adult.a@alpha.edu',
-    '${RACE_HASH}',
-    '+91-9811100001'
-  );
-  COMMIT;
-" > "${LOG_DIR}/07_invite_race_1.log" 2>&1 &
+run_psql -v ON_ERROR_STOP=1 <<SQL > "${LOG_DIR}/07_invite_race_1.log" 2>&1 &
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT public.register_verified_parent_atomic(
+  'parent.race.one@example.in',
+  'Priya Sharma',
+  'scrypt\$race1\$0123456789abcdef0123456789abcdef',
+  'adult.a@alpha.edu',
+  '${RACE_HASH}',
+  '+91-9811100001'
+);
+COMMIT;
+SQL
 PID1=$!
 
-run_psql -v ON_ERROR_STOP=1 -c "
-  BEGIN;
-  SET LOCAL ROLE service_role;
-  SELECT public.register_verified_parent_atomic(
-    'parent.race.two@example.in',
-    'Rohan Verma',
-    'scrypt\$race2\$fedcba9876543210fedcba9876543210',
-    'adult.a@alpha.edu',
-    '${RACE_HASH}',
-    '+91-9811100002'
-  );
-  COMMIT;
-" > "${LOG_DIR}/07_invite_race_2.log" 2>&1 &
+run_psql -v ON_ERROR_STOP=1 <<SQL > "${LOG_DIR}/07_invite_race_2.log" 2>&1 &
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT public.register_verified_parent_atomic(
+  'parent.race.two@example.in',
+  'Rohan Verma',
+  'scrypt\$race2\$fedcba9876543210fedcba9876543210',
+  'adult.a@alpha.edu',
+  '${RACE_HASH}',
+  '+91-9811100002'
+);
+COMMIT;
+SQL
 PID2=$!
 
 PASS_COUNT=0
@@ -122,6 +122,7 @@ echo "[PG17] PASS: Concurrent guardian invite race -> 1 winner, 0 double-redempt
 # ---------------------------------------------------------------------------
 # Concurrent Test B: Two-session PostgreSQL rate-limit concurrency race
 # Fires 8 concurrent check_and_record_rate_limit calls across 2 sessions (limit = 5)
+# Uses stdin heredoc so psql executes BEGIN/SET/SELECT/COMMIT per command and outputs SELECT rows.
 # ---------------------------------------------------------------------------
 echo "[PG17] Running concurrent two-session rate-limit race (limit=5, 8 concurrent attempts)..."
 RL_BUCKET="pg17-concurrent-rl-$(date +%s)"
@@ -131,13 +132,13 @@ rl_worker() {
   local out_file="${LOG_DIR}/08_rl_${worker_tag}.log"
   : > "${out_file}"
   for i in 1 2 3 4; do
-    run_psql -v ON_ERROR_STOP=1 -At -c "
-      BEGIN;
-      SET LOCAL ROLE service_role;
-      SELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null')
-      FROM (SELECT public.check_and_record_rate_limit('${RL_BUCKET}', 5, 300, 300) AS res) q;
-      COMMIT;
-    " >> "${out_file}" 2>&1
+    run_psql -v ON_ERROR_STOP=1 -At -q <<SQL >> "${out_file}" 2>&1
+BEGIN;
+SET LOCAL ROLE service_role;
+SELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null')
+FROM (SELECT public.check_and_record_rate_limit('${RL_BUCKET}', 5, 300, 300) AS res) q;
+COMMIT;
+SQL
   done
 }
 
