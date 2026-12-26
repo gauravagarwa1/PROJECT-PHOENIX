@@ -304,7 +304,7 @@ function buildRichTestDatabase(): PhoenixDatabase {
 }
 
 describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validation (M1-M4)", () => {
-  it("verifies balanced SQL structure, zero DROP TABLE/SECURITY DEFINER, and M2 table reconciliation", () => {
+  it("verifies balanced SQL structure, zero DROP TABLE, strictly scoped RLS SECURITY DEFINER helpers, and M2 table reconciliation", () => {
     const createTableNames: string[] = [];
 
     for (const file of SQL_FILES) {
@@ -314,7 +314,21 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
         .replace(/\/\*[\s\S]*?\*\//g, "");
 
       expect(strippedComments).not.toMatch(/\bDROP\s+TABLE\b/i);
-      expect(strippedComments).not.toMatch(/\bSECURITY\s+DEFINER\b/i);
+      if (file !== SQL_FILES[2]) {
+        expect(strippedComments).not.toMatch(/\bSECURITY\s+DEFINER\b/i);
+      } else {
+        // M3 permits SECURITY DEFINER strictly on read-only phoenix_rls_* boolean helpers pinned with safe search_path & row_security=off
+        const secDefHeaders = [
+          ...strippedComments.matchAll(/CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+([\s\S]*?)AS\s+\$\$/gi),
+        ].filter((m) => /\bSECURITY\s+DEFINER\b/i.test(m[1]));
+        expect(secDefHeaders.length).toBeGreaterThanOrEqual(8);
+        for (const hdr of secDefHeaders) {
+          expect(hdr[1]).toMatch(/^public\.phoenix_rls_[a-z_]+\(/i);
+          expect(hdr[1]).toMatch(/RETURNS\s+boolean/i);
+          expect(hdr[1]).toMatch(/SET\s+search_path\s*=\s*''/i);
+          expect(hdr[1]).toMatch(/SET\s+row_security\s*=\s*off/i);
+        }
+      }
       expect(strippedComments).toMatch(/\bBEGIN\s*;/);
       expect(strippedComments).toMatch(/\bCOMMIT\s*;/);
 

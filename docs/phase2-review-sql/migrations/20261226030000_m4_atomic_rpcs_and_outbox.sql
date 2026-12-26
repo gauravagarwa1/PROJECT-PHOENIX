@@ -606,15 +606,7 @@ WHERE (
     (SELECT auth.uid()) IS NULL
     AND COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')
   )
-   OR EXISTS (
-     SELECT 1 FROM public.recruiters r
-     JOIN public.accounts a ON a.id = r.account_id
-     WHERE r.company_id = app.company_id
-       AND a.auth_user_id = (SELECT auth.uid())
-       AND a.is_active = true
-       AND r.is_active = true
-       AND a.primary_role = 'recruiter'
-   );
+   OR public.phoenix_rls_is_active_recruiter_for_company(app.company_id);
 
 CREATE OR REPLACE VIEW public.recruiter_interview_views
 WITH (security_barrier = true)
@@ -737,15 +729,7 @@ WHERE (
     (SELECT auth.uid()) IS NULL
     AND COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')
   )
-   OR EXISTS (
-     SELECT 1 FROM public.recruiters r
-     JOIN public.accounts a ON a.id = r.account_id
-     WHERE r.company_id = iv.company_id
-       AND a.auth_user_id = (SELECT auth.uid())
-       AND a.is_active = true
-       AND r.is_active = true
-       AND a.primary_role = 'recruiter'
-   );
+   OR public.phoenix_rls_is_active_recruiter_for_company(iv.company_id);
 
 REVOKE ALL ON TABLE public.recruiter_application_views FROM PUBLIC, anon;
 GRANT SELECT ON TABLE public.recruiter_application_views TO authenticated, service_role;

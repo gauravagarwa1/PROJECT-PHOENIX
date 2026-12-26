@@ -36,6 +36,7 @@ DECLARE
   v_uid_admin_a   uuid := '55555555-5555-4555-8555-555555555507';
   v_uid_rec_a     uuid := '55555555-5555-4555-8555-555555555509';
   v_uid_rec_b     uuid := '55555555-5555-4555-8555-555555555510';
+  v_uid_inactive  uuid := '55555555-5555-4555-8555-555555555512';
 
   -- Entities
   v_stu_adult uuid := '66666666-6666-4666-8666-666666666601';
@@ -99,7 +100,7 @@ BEGIN
     (v_acc_rec_a,     v_uid_rec_a,     'rec.a@alphacorp.com', 'Recruiter Alpha', 'recruiter', NULL, true, false),
     (v_acc_rec_b,     v_uid_rec_b,     'rec.b@betacorp.com', 'Recruiter Beta', 'recruiter', NULL, true, false),
     (v_acc_plat_ops,  NULL,            'ops@phoenix.platform', 'Platform Ops', 'admin', NULL, true, false),
-    (v_acc_inactive,  NULL,            'inactive@alpha.edu', 'Inactive Account', 'admin', v_inst_a, false, false);
+    (v_acc_inactive,  v_uid_inactive,  'inactive@alpha.edu', 'Inactive Account', 'admin', v_inst_a, false, false);
 
   INSERT INTO public.platform_admins (account_id, can_replay_outbox, can_commit_global_rollback, granted_reason, is_active)
   VALUES (v_acc_plat_ops, true, true, 'PG17 integration test fixture', true);
@@ -203,41 +204,140 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 2c: authenticated had SELECT access to account_credentials';
   END IF;
 
+  -- Direct SELECT on protected accounts columns (auth_user_id, primary_role, institution_id, is_active, email) MUST fail 42501
+  v_blocked := false;
+  BEGIN
+    PERFORM primary_role FROM public.accounts WHERE id = v_acc_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2e1: authenticated could SELECT accounts.primary_role';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    PERFORM auth_user_id FROM public.accounts WHERE id = v_acc_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2e2: authenticated could SELECT accounts.auth_user_id';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    PERFORM institution_id FROM public.accounts WHERE id = v_acc_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2e3: authenticated could SELECT accounts.institution_id';
+  END IF;
+
+  -- Permitted accounts projection sees ONLY own active row
+  SELECT count(*) INTO v_count FROM public.accounts;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 2e4: student saw % rows in public.accounts instead of 1', v_count;
+  END IF;
+
   -- =========================================================================
-  -- TEST 3 & 4: Cross-institution RLS & 6-role isolation
+  -- TEST 3 & 4: Cross-institution RLS, inactive lockout & 6-role isolation
   -- =========================================================================
   -- Student Adult A only sees self (1 row), never Student B (Inst B) or Minor A
   SELECT count(*) INTO v_count FROM public.students;
   IF v_count <> 1 THEN
     RAISE EXCEPTION 'FAIL Test 3a: student role saw % students instead of strictly self (1)', v_count;
   END IF;
-
-  -- Institution A admin sees only Institution A students (2), never Institution B (1)
-  PERFORM set_config('request.jwt.claim.sub', v_uid_admin_a::text, true);
-  SELECT count(*) INTO v_count FROM public.students WHERE institution_id = v_inst_b;
-  IF v_count <> 0 THEN
-    RAISE EXCEPTION 'FAIL Test 3b: Institution A admin saw % Institution B students', v_count;
+  SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_adult;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 3a2: student role could not read own student row';
   END IF;
 
-  -- Parent A sees only linked child Minor A, NOT Student B
+  -- Institution A admin sees strictly Inst A students (2), zero Inst B students, and cannot query protected students.institution_id
+  PERFORM set_config('request.jwt.claim.sub', v_uid_admin_a::text, true);
+  SELECT count(*) INTO v_count FROM public.students;
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'FAIL Test 3b1: Institution A admin saw % students instead of 2 (Inst A only)', v_count;
+  END IF;
+  SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_b;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 3b2: Institution A admin saw % Institution B student!', v_count;
+  END IF;
+  v_blocked := false;
+  BEGIN
+    PERFORM institution_id FROM public.students WHERE id = v_stu_adult;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 3b3: authenticated unexpectedly had SELECT on students.institution_id';
+  END IF;
+
+  -- Inactive account MUST see 0 records even with valid institution/role metadata
+  PERFORM set_config('request.jwt.claim.sub', v_uid_inactive::text, true);
+  SELECT count(*) INTO v_count FROM public.students;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 3c1: inactive account read % student rows', v_count;
+  END IF;
+  SELECT count(*) INTO v_count FROM public.accounts;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 3c2: inactive account read % account rows', v_count;
+  END IF;
+  SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 3c3: inactive account read % counsellor notes', v_count;
+  END IF;
+
+  -- Client CANNOT bypass authorization by supplying another account/institution UUID to helpers or calling privileged RPCs
+  PERFORM set_config('request.jwt.claim.sub', v_uid_stu_adult::text, true);
+  IF public.phoenix_rls_is_self_account(v_acc_admin_a) THEN
+    RAISE EXCEPTION 'FAIL Test 4g1: student bypassed phoenix_rls_is_self_account with another account UUID!';
+  END IF;
+  IF public.phoenix_rls_is_inst_counsellor_or_admin(v_inst_a) THEN
+    RAISE EXCEPTION 'FAIL Test 4g2: student satisfied phoenix_rls_is_inst_counsellor_or_admin!';
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_admin_a::text, true);
+  IF public.phoenix_rls_is_inst_counsellor_or_admin(v_inst_b) THEN
+    RAISE EXCEPTION 'FAIL Test 4g3: Inst A admin satisfied phoenix_rls_is_inst_counsellor_or_admin for Inst B!';
+  END IF;
+  v_blocked := false;
+  BEGIN
+    PERFORM public.withdraw_recruiter_consent_atomic(v_stu_adult, v_acc_stu_adult, NULL, 'Client direct call');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 4g4: authenticated could invoke service_role RPC withdraw_recruiter_consent_atomic!';
+  END IF;
+
+  -- Parent A sees strictly linked child Minor A (1), NOT Student B or Adult A
   PERFORM set_config('request.jwt.claim.sub', v_uid_parent_a::text, true);
   SELECT count(*) INTO v_count FROM public.students;
   IF v_count <> 1 THEN
     RAISE EXCEPTION 'FAIL Test 4a: parent saw % students before second invite redemption', v_count;
   END IF;
 
-  -- Teacher A sees assigned Minor A, NOT Student Adult A
+  -- Teacher A sees assigned Minor A (1), NOT unassigned Adult A (0)
   PERFORM set_config('request.jwt.claim.sub', v_uid_teacher_a::text, true);
   SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_adult;
   IF v_count <> 0 THEN
     RAISE EXCEPTION 'FAIL Test 4b: teacher saw % unassigned student', v_count;
   END IF;
+  SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_minor;
+  IF v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 4b2: teacher could not see assigned student';
+  END IF;
 
-  -- Counsellor A can read assigned Adult A note; Parent A cannot see counsellor notes
+  -- Counsellor A can read Inst A notes & Inst A students (2), ZERO Inst B students; Parent/Recruiter see 0 notes
   PERFORM set_config('request.jwt.claim.sub', v_uid_couns_a::text, true);
   SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes WHERE student_id = v_stu_adult;
   IF v_count <> 1 THEN
     RAISE EXCEPTION 'FAIL Test 4c: counsellor failed to read private note';
+  END IF;
+  SELECT count(*) INTO v_count FROM public.students WHERE id = v_stu_b;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4c2: counsellor saw Inst B student!';
   END IF;
   PERFORM set_config('request.jwt.claim.sub', v_uid_parent_a::text, true);
   SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes;
@@ -245,24 +345,25 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 4d: parent saw private counsellor note!';
   END IF;
 
-  -- Recruiter B (Company B) sees ZERO Company A applications; Recruiter cannot SELECT raw applications table directly
+  -- Recruiter B (Company B) sees ZERO Company A applications; Recruiter A/B CANNOT SELECT raw applications or interviews
   PERFORM set_config('request.jwt.claim.sub', v_uid_rec_b::text, true);
   SELECT count(*) INTO v_count FROM public.recruiter_application_views WHERE company_id = v_comp_a;
   IF v_count <> 0 THEN
     RAISE EXCEPTION 'FAIL Test 4e: Company B recruiter saw Company A applications';
   END IF;
 
-  v_blocked := false;
-  BEGIN
-    PERFORM * FROM public.applications;
-  EXCEPTION WHEN insufficient_privilege THEN
-    v_blocked := true;
-  END;
-  -- Note: authenticated has GRANT SELECT on applications ONLY for student-owned rows via RLS;
-  -- confirm recruiter sees 0 direct rows while view exposes redacted company rows.
   SELECT count(*) INTO v_count FROM public.applications;
   IF v_count <> 0 THEN
-    RAISE EXCEPTION 'FAIL Test 4f: recruiter was able to read % raw rows directly from public.applications', v_count;
+    RAISE EXCEPTION 'FAIL Test 4f1: Recruiter B read % raw rows from public.applications', v_count;
+  END IF;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
+  SELECT count(*) INTO v_count FROM public.applications;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4f2: Recruiter A read % raw rows from public.applications', v_count;
+  END IF;
+  SELECT count(*) INTO v_count FROM public.interviews;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4f3: Recruiter A read % raw rows from public.interviews', v_count;
   END IF;
 
   -- Recruiter A reads visible application before consent withdrawal
@@ -376,6 +477,17 @@ BEGIN
   IF v_count <> 2 THEN
     RAISE EXCEPTION 'FAIL Test 6a: expected 2 cross-institution guardian_links, found %', v_count;
   END IF;
+
+  -- Confirm authenticated Parent A now sees both children (2) across Inst A and Inst B
+  RESET ROLE;
+  SET LOCAL ROLE authenticated;
+  PERFORM set_config('request.jwt.claim.sub', v_uid_parent_a::text, true);
+  SELECT count(*) INTO v_count FROM public.students;
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'FAIL Test 6c: parent saw % linked children instead of 2 after verified invite redemption', v_count;
+  END IF;
+  RESET ROLE;
+  SET LOCAL ROLE service_role;
 
   -- Double redemption MUST fail
   v_blocked := false;

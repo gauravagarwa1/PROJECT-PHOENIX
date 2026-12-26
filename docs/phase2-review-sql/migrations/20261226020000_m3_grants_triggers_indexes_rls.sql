@@ -543,158 +543,327 @@ CREATE UNIQUE INDEX uq_p2_outbox_one_processing_per_agg
   WHERE status = 'processing';
 
 -- ---------------------------------------------------------------------------
--- 6. Multi-Tenant & 6-Role RLS Policies
+-- 5b. Narrowly Scoped SECURITY DEFINER RLS Boolean Helpers
+--     Derive caller identity strictly from auth.uid(); prevent recursive RLS and
+--     never expose protected accounts/students columns to authenticated callers.
+-- ---------------------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_self_account(p_account_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_account_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.id = p_account_id
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_can_access_institution(p_institution_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_institution_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND (
+       EXISTS (
+         SELECT 1
+         FROM public.accounts a
+         WHERE a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.institution_id = p_institution_id
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM public.guardian_links gl
+         JOIN public.parents p ON p.id = gl.parent_id
+         JOIN public.accounts a ON a.id = p.account_id
+         WHERE gl.institution_id = p_institution_id
+           AND gl.revoked_at IS NULL
+           AND p.is_active = true
+           AND a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.primary_role = 'parent'
+       )
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_inst_member(p_institution_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_institution_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.institution_id = p_institution_id
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_inst_counsellor_or_admin(p_institution_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_institution_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.institution_id = p_institution_id
+         AND a.primary_role IN ('counsellor', 'admin')
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_owning_active_student(p_student_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_student_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.students s
+       JOIN public.accounts a ON a.id = s.account_id
+       WHERE s.id = p_student_id
+         AND s.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'student'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_assigned_teacher_for_student(p_student_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_student_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.students s
+       JOIN public.teacher_assignments ta
+         ON ta.student_id = s.id AND ta.institution_id = s.institution_id
+       JOIN public.teachers t
+         ON t.id = ta.teacher_id AND t.institution_id = ta.institution_id
+       JOIN public.accounts a
+         ON a.id = t.account_id
+       WHERE s.id = p_student_id
+         AND ta.is_active = true
+         AND t.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'teacher'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_verified_guardian_for_student(p_student_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_student_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.students s
+       JOIN public.guardian_links gl
+         ON gl.student_id = s.id AND gl.institution_id = s.institution_id
+       JOIN public.parents p
+         ON p.id = gl.parent_id
+       JOIN public.accounts a
+         ON a.id = p.account_id
+       WHERE s.id = p_student_id
+         AND gl.revoked_at IS NULL
+         AND p.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'parent'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_inst_staff_for_student(p_student_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_student_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.students s
+       JOIN public.accounts a
+         ON a.institution_id = s.institution_id
+       WHERE s.id = p_student_id
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role IN ('counsellor', 'admin')
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_active_recruiter_for_company(p_company_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_company_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.recruiters r
+       JOIN public.accounts a ON a.id = r.account_id
+       WHERE r.company_id = p_company_id
+         AND r.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'recruiter'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_can_recruiter_discover_student(p_student_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_student_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.recruiters r
+       JOIN public.accounts a ON a.id = r.account_id
+       WHERE r.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'recruiter'
+     )
+     AND EXISTS (
+       SELECT 1
+       FROM public.public_candidate_profiles pcp
+       JOIN public.students s ON s.id = pcp.student_id
+       WHERE pcp.student_id = p_student_id
+         AND pcp.is_discoverable = true
+         AND pcp.is_demo = false
+         AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
+         AND s.consent_recruiter_discovery = true
+         AND s.is_active = true
+         AND s.is_demo = false
+     );
+$$;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_self_account(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_self_account(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_can_access_institution(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_can_access_institution(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_inst_member(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_inst_member(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_inst_counsellor_or_admin(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_inst_counsellor_or_admin(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_owning_active_student(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_owning_active_student(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_assigned_teacher_for_student(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_assigned_teacher_for_student(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_verified_guardian_for_student(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_verified_guardian_for_student(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_inst_staff_for_student(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_inst_staff_for_student(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_active_recruiter_for_company(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_active_recruiter_for_company(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_can_recruiter_discover_student(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_can_recruiter_discover_student(uuid) TO authenticated;
+
+-- ---------------------------------------------------------------------------
+-- 6. Multi-Tenant & 6-Role RLS Policies (Delegated Strictly to Trusted Helpers)
 -- ---------------------------------------------------------------------------
 CREATE POLICY p2_accounts_select_self ON public.accounts
   FOR SELECT TO authenticated
-  USING (auth_user_id = (SELECT auth.uid()) AND is_active = true);
+  USING (public.phoenix_rls_is_self_account(id));
 
 CREATE POLICY p2_institutions_select_scoped ON public.institutions
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true AND a.institution_id = institutions.id
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.guardian_links gl
-      JOIN public.parents p ON p.id = gl.parent_id
-      JOIN public.accounts a ON a.id = p.account_id
-      WHERE gl.institution_id = institutions.id
-        AND gl.revoked_at IS NULL
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.primary_role = 'parent'
-    )
-  );
+  USING (public.phoenix_rls_can_access_institution(id));
 
 CREATE POLICY p2_students_select_self ON public.students
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.id = students.account_id AND a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true
-    )
-  );
+  USING (public.phoenix_rls_is_self_account(account_id));
 
 CREATE POLICY p2_students_select_assigned_teacher ON public.students
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.teacher_assignments ta
-      JOIN public.teachers t ON t.id = ta.teacher_id AND t.institution_id = ta.institution_id
-      JOIN public.accounts a ON a.id = t.account_id
-      WHERE ta.student_id = students.id
-        AND ta.institution_id = students.institution_id
-        AND ta.is_active = true
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.primary_role = 'teacher'
-    )
-  );
+  USING (public.phoenix_rls_is_assigned_teacher_for_student(id));
 
 CREATE POLICY p2_students_select_verified_multi_inst_parent ON public.students
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.guardian_links gl
-      JOIN public.parents p ON p.id = gl.parent_id
-      JOIN public.accounts a ON a.id = p.account_id
-      WHERE gl.student_id = students.id
-        AND gl.institution_id = students.institution_id
-        AND gl.revoked_at IS NULL
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.primary_role = 'parent'
-    )
-  );
+  USING (public.phoenix_rls_is_verified_guardian_for_student(id));
 
 CREATE POLICY p2_students_select_inst_staff_admin ON public.students
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.institution_id = students.institution_id
-        AND a.primary_role IN ('counsellor', 'admin')
-    )
-  );
+  USING (public.phoenix_rls_is_inst_staff_for_student(id));
 
 CREATE POLICY p2_pcp_select_consented_recruiter ON public.public_candidate_profiles
   FOR SELECT TO authenticated
-  USING (
-    is_discoverable = true
-    AND is_demo = false
-    AND EXISTS (
-      SELECT 1 FROM public.students s
-      WHERE s.id = public_candidate_profiles.student_id
-        AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
-        AND s.consent_recruiter_discovery = true
-        AND s.is_active = true
-        AND s.is_demo = false
-    )
-    AND EXISTS (
-      SELECT 1 FROM public.recruiters r
-      JOIN public.accounts a ON a.id = r.account_id
-      WHERE a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND r.is_active = true
-        AND a.primary_role = 'recruiter'
-    )
-  );
+  USING (public.phoenix_rls_can_recruiter_discover_student(student_id));
 
 CREATE POLICY p2_certificates_select_scoped ON public.certificates
   FOR SELECT TO authenticated
   USING (
-    EXISTS (
-      SELECT 1 FROM public.students s JOIN public.accounts a ON a.id = s.account_id
-      WHERE s.id = certificates.student_id AND a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.guardian_links gl
-      JOIN public.parents p ON p.id = gl.parent_id
-      JOIN public.accounts a ON a.id = p.account_id
-      WHERE gl.student_id = certificates.student_id
-        AND gl.institution_id = certificates.institution_id
-        AND gl.revoked_at IS NULL
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.teacher_assignments ta
-      JOIN public.teachers t ON t.id = ta.teacher_id AND t.institution_id = ta.institution_id
-      JOIN public.accounts a ON a.id = t.account_id
-      WHERE ta.student_id = certificates.student_id
-        AND ta.institution_id = certificates.institution_id
-        AND ta.is_active = true
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.institution_id = certificates.institution_id
-        AND a.primary_role IN ('counsellor', 'admin')
-    )
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_counsellor_or_admin(institution_id)
     OR (
       certificates.revoked_at IS NULL
-      AND EXISTS (
-        SELECT 1 FROM public.public_candidate_profiles pcp
-        JOIN public.students s ON s.id = pcp.student_id
-        JOIN public.recruiters r ON true
-        JOIN public.accounts a ON a.id = r.account_id
-        WHERE pcp.student_id = certificates.student_id
-          AND pcp.is_discoverable = true
-          AND pcp.is_demo = false
-          AND public.phoenix_compute_adult_eligibility(s.date_of_birth, s.dob_verified, s.stage_id) = true
-          AND s.consent_recruiter_discovery = true
-          AND a.auth_user_id = (SELECT auth.uid())
-          AND a.is_active = true
-          AND r.is_active = true
-          AND a.primary_role = 'recruiter'
-      )
+      AND public.phoenix_rls_can_recruiter_discover_student(student_id)
     )
   );
 
@@ -702,66 +871,31 @@ CREATE POLICY p2_jobs_select_scoped ON public.jobs
   FOR SELECT TO authenticated
   USING (
     status = 'open'
-    OR EXISTS (
-      SELECT 1 FROM public.recruiters r JOIN public.accounts a ON a.id = r.account_id
-      WHERE r.company_id = jobs.company_id AND a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true AND r.is_active = true
-    )
+    OR public.phoenix_rls_is_active_recruiter_for_company(company_id)
   );
 
 -- Direct applications/interviews table reads: STUDENT OWNER ONLY (no direct recruiter reads bypassing redaction views!)
 CREATE POLICY p2_applications_select_candidate_only ON public.applications
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.students s JOIN public.accounts a ON a.id = s.account_id
-      WHERE s.id = applications.candidate_id
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.primary_role = 'student'
-    )
-  );
+  USING (public.phoenix_rls_is_owning_active_student(candidate_id));
 
 CREATE POLICY p2_interviews_select_candidate_only ON public.interviews
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.students s JOIN public.accounts a ON a.id = s.account_id
-      WHERE s.id = interviews.candidate_id
-        AND a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.primary_role = 'student'
-    )
-  );
+  USING (public.phoenix_rls_is_owning_active_student(candidate_id));
 
 CREATE POLICY p2_notifications_select_owner ON public.notifications
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.id = notifications.recipient_account_id AND a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true
-    )
-  );
+  USING (public.phoenix_rls_is_self_account(recipient_account_id));
 
 CREATE POLICY p2_counsellor_notes_select_restricted ON public.counsellor_guidance_notes
   FOR SELECT TO authenticated
-  USING (
-    EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.auth_user_id = (SELECT auth.uid())
-        AND a.is_active = true
-        AND a.institution_id = counsellor_guidance_notes.institution_id
-        AND a.primary_role IN ('counsellor', 'admin')
-    )
-  );
+  USING (public.phoenix_rls_is_inst_counsellor_or_admin(institution_id));
 
 CREATE POLICY p2_projects_select_scoped ON public.projects
   FOR SELECT TO authenticated
   USING (
     is_global_catalog = true
-    OR EXISTS (
-      SELECT 1 FROM public.accounts a
-      WHERE a.auth_user_id = (SELECT auth.uid()) AND a.is_active = true AND a.institution_id = projects.institution_id
-    )
+    OR public.phoenix_rls_is_inst_member(institution_id)
   );
 
 CREATE POLICY p2_catalog_authenticated_read_careers ON public.career_pathways FOR SELECT TO authenticated USING (true);
