@@ -3,6 +3,8 @@ import { z } from "zod";
 import {
   AuthConfigurationError,
   isDemoAuthEnabled,
+  isDemoRoleSwitchingAllowed,
+  isDemoShowcaseServerEnabled,
   SESSION_COOKIE_NAME,
   signSessionToken,
   verifyPassword,
@@ -13,18 +15,22 @@ import {
   scopeDatabaseForActor,
 } from "@/lib/authorization";
 import {
-  checkLoginRateLimit,
-  clearFailedLogins,
+  checkAndRecordDistributedRateLimit,
+  checkDistributedLoginRateLimit,
+  clearDistributedRateLimitBuckets,
+  clearLoginRateKeys,
+  extractClientIp,
   recordFailedLogin,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
   getPersistenceMode,
+  mutateServerDbWithConcurrency,
   readServerDb,
-  writeServerDb,
+  recordAuditLogDirect,
+  RevisionConflictError,
 } from "@/lib/serverDb";
-import { getSupabaseAdminClient } from "@/lib/supabaseAdmin";
 import { UserRole } from "@/types/phoenix";
 
 export const dynamic = "force-dynamic";
@@ -66,10 +72,7 @@ export async function POST(req: NextRequest) {
     }
 
     const db = await readServerDb();
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "local";
+    const ip = extractClientIp(req);
 
     if ("quickDemoRole" in parsed.data) {
       const targetRole = parsed.data.quickDemoRole;
@@ -78,11 +81,11 @@ export async function POST(req: NextRequest) {
         const callerAuth = await requireAuthenticatedActor(req);
         callerIsDemoSession = Boolean(callerAuth.ok && callerAuth.ctx.actor.isDemo);
       }
-      if (!isDemoAuthEnabled() && !callerIsDemoSession) {
+      if (!isDemoRoleSwitchingAllowed(callerIsDemoSession)) {
         return NextResponse.json(
           {
             ok: false,
-            error: "Quick demo login is disabled in this production environment.",
+            error: "Quick demo role switching is disabled in this environment.",
           },
           { status: 403 }
         );
@@ -104,6 +107,7 @@ export async function POST(req: NextRequest) {
         name: demoAcc.name,
         linkedProfileId: demoAcc.linkedProfileId,
         isDemo: true,
+        gen: demoAcc.sessionGeneration ?? 0,
       };
       const token = signSessionToken(sessionBase);
       const actorPayload = {
@@ -121,25 +125,30 @@ export async function POST(req: NextRequest) {
         targetId: demoAcc.id,
       });
 
-      // Avoid rewriting the full 200KB phoenix_state blob during read-only demo role switches
       let saved = audited;
-      if (getPersistenceMode() === "supabase-postgres") {
-        const supabase = getSupabaseAdminClient();
-        const latestAudit = audited.auditLogs?.[0];
-        if (supabase && latestAudit) {
-          void supabase.from("audit_logs").upsert({
-            id: latestAudit.id,
-            actor_user_id: latestAudit.actorUserId,
-            actor_role: latestAudit.actorRole,
-            action: latestAudit.action,
-            target_type: latestAudit.targetType,
-            target_id: latestAudit.targetId ?? null,
-            metadata: latestAudit.metadata ?? {},
-            created_at: latestAudit.createdAt,
-          });
+      const latestAudit = audited.auditLogs?.[0];
+      if (getPersistenceMode() === "supabase-postgres" && latestAudit) {
+        const auditRes = await recordAuditLogDirect({
+          ...latestAudit,
+          actorRole: latestAudit.actorRole,
+        });
+        if (!auditRes.ok) {
+          throw new DatabasePersistenceError(
+            auditRes.error ?? "Failed to record demo authentication audit log."
+          );
         }
-      } else {
-        saved = await writeServerDb(audited);
+      } else if (getPersistenceMode() !== "supabase-postgres") {
+        const tx = await mutateServerDbWithConcurrency((freshDb) => ({
+          nextDb: appendAuditLog(freshDb, {
+            actorUserId: demoAcc.id,
+            actorRole: demoAcc.role,
+            action: "AUTH_DEMO_LOGIN",
+            targetType: "account",
+            targetId: demoAcc.id,
+          }),
+          result: true,
+        }));
+        saved = tx.db;
       }
 
       const res = NextResponse.json({
@@ -162,8 +171,9 @@ export async function POST(req: NextRequest) {
 
     const email = parsed.data.email.trim().toLowerCase();
     const password = parsed.data.password;
-    const rateKey = `${ip}:${email}`;
-    const limit = checkLoginRateLimit(rateKey);
+    const ipRateKey = `${ip}:${email}`;
+    const acctRateKey = `acct:${email}`;
+    const limit = await checkDistributedLoginRateLimit(ip, email);
 
     if (!limit.allowed) {
       return NextResponse.json(
@@ -180,6 +190,17 @@ export async function POST(req: NextRequest) {
 
     const account = db.accounts.find((a) => a.email.toLowerCase() === email);
     const demoMode = isDemoAuthEnabled();
+    const isDemoAccountRecord = Boolean(
+      account &&
+        (account.isDemo || account.email.toLowerCase().endsWith("@phoenix.demo"))
+    );
+
+    if (isDemoAccountRecord && !isDemoShowcaseServerEnabled()) {
+      return NextResponse.json(
+        { ok: false, error: "Demo accounts are disabled in this deployment." },
+        { status: 403 }
+      );
+    }
 
     // Demo accounts only sign in with demo passwords when demo auth is enabled
     const valid =
@@ -187,7 +208,7 @@ export async function POST(req: NextRequest) {
       (account.passwordHash
         ? verifyPassword(password, account.passwordHash)
         : Boolean(
-            demoMode && account.isDemo && account.password && account.password === password
+            demoMode && isDemoAccountRecord && account.password && account.password === password
           ));
 
     if (!account || account.isActive === false || !valid) {
@@ -197,7 +218,18 @@ export async function POST(req: NextRequest) {
           { status: 403 }
         );
       }
-      recordFailedLogin(rateKey);
+      recordFailedLogin(ipRateKey, 5);
+      recordFailedLogin(acctRateKey, 10);
+      await Promise.all([
+        checkAndRecordDistributedRateLimit("login", ipRateKey, {
+          maxAttempts: 5,
+          consume: true,
+        }),
+        checkAndRecordDistributedRateLimit("login", acctRateKey, {
+          maxAttempts: 10,
+          consume: true,
+        }),
+      ]);
       const audited = appendAuditLog(db, {
         actorUserId: account?.id ?? "unknown",
         actorRole: (account?.role ?? "anonymous") as UserRole | "anonymous",
@@ -205,7 +237,26 @@ export async function POST(req: NextRequest) {
         targetType: "account",
         targetId: email,
       });
-      await writeServerDb(audited);
+      const latestAudit = audited.auditLogs?.[0];
+      if (getPersistenceMode() === "supabase-postgres" && latestAudit) {
+        const auditRes = await recordAuditLogDirect(latestAudit);
+        if (!auditRes.ok) {
+          throw new DatabasePersistenceError(
+            auditRes.error ?? "Failed to persist failed-login audit log."
+          );
+        }
+      } else {
+        await mutateServerDbWithConcurrency((freshDb) => ({
+          nextDb: appendAuditLog(freshDb, {
+            actorUserId: account?.id ?? "unknown",
+            actorRole: (account?.role ?? "anonymous") as UserRole | "anonymous",
+            action: "AUTH_LOGIN_FAILED",
+            targetType: "account",
+            targetId: email,
+          }),
+          result: true,
+        }));
+      }
 
       return NextResponse.json(
         { ok: false, error: "Invalid email or password." },
@@ -213,7 +264,12 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    clearFailedLogins(rateKey);
+    clearLoginRateKeys(ip, email);
+    await clearDistributedRateLimitBuckets("login", [
+      ipRateKey,
+      acctRateKey,
+      `email:${email}`,
+    ]);
     const now = new Date().toISOString();
     const sessionBase = {
       accountId: account.id,
@@ -222,6 +278,7 @@ export async function POST(req: NextRequest) {
       name: account.name,
       linkedProfileId: account.linkedProfileId,
       isDemo: Boolean(account.isDemo),
+      gen: account.sessionGeneration ?? 0,
     };
 
     const token = signSessionToken(sessionBase);
@@ -237,9 +294,30 @@ export async function POST(req: NextRequest) {
       actorRole: account.role,
       action: "AUTH_LOGIN_SUCCESS",
       targetType: "account",
-      targetId: account.id,
+      targetId: account.email.toLowerCase(),
     });
-    const saved = await writeServerDb(audited);
+    const latestSuccessAudit = audited.auditLogs?.[0];
+    let saved = audited;
+    if (getPersistenceMode() === "supabase-postgres" && latestSuccessAudit) {
+      const auditRes = await recordAuditLogDirect(latestSuccessAudit);
+      if (!auditRes.ok) {
+        throw new DatabasePersistenceError(
+          auditRes.error ?? "Failed to record successful authentication audit log."
+        );
+      }
+    } else {
+      const tx = await mutateServerDbWithConcurrency((freshDb) => ({
+        nextDb: appendAuditLog(freshDb, {
+          actorUserId: account.id,
+          actorRole: account.role,
+          action: "AUTH_LOGIN_SUCCESS",
+          targetType: "account",
+          targetId: account.email.toLowerCase(),
+        }),
+        result: true,
+      }));
+      saved = tx.db;
+    }
 
     const res = NextResponse.json({
       ok: true,
@@ -258,6 +336,16 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Concurrent login state conflict. Please retry.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof AuthConfigurationError ||
       err instanceof DatabaseConfigurationError ||

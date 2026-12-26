@@ -4,7 +4,7 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Building2, CheckCircle2, MessageSquarePlus, ShieldCheck, Users } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -19,6 +19,19 @@ export default function StudentIndustryPage() {
   const [message, setMessage] = useState("");
 
   const industryChallenges = db.projects.filter((p) => p.isIndustryChallenge);
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Users className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Industry challenges and mentorship requests will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const myRequests = db.mentorshipRequests.filter((r) => r.studentId === student.id);
 
   const handleSendMentorship = (e: React.FormEvent) => {

@@ -27,7 +27,7 @@ export default function RecruiterInterviewsPage() {
                 <div className="flex items-center gap-2">
                   <Calendar className="h-4 w-4 text-phoenix-600" />
                   <h3 className="text-base font-bold text-navy">
-                    {cand?.name} — {iv.jobTitle}
+                    {cand?.name ?? "Candidate Redacted"} — {iv.jobTitle}
                   </h3>
                   <span className="rounded-full bg-phoenix-100 px-2.5 py-0.5 text-[11px] font-bold text-phoenix-800 uppercase">
                     {iv.status}

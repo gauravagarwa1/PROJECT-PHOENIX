@@ -53,6 +53,7 @@ const registerSchema = z
     age: z.coerce.number().min(10).max(80).optional(),
     primaryInterest: z.string().optional(),
     childEmail: z.string().optional(),
+    guardianInviteCode: z.string().trim().optional(),
     relation: z.string().optional(),
     companyName: z.string().optional(),
     industry: z.string().optional(),
@@ -378,7 +379,7 @@ export default function RegisterPage() {
             )}
 
             {activeRole === "parent" && (
-              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
+              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-bold text-navy mb-1">
                     Child&apos;s Registered Student Email (Required)
@@ -387,8 +388,20 @@ export default function RegisterPage() {
                     type="email"
                     required
                     {...register("childEmail")}
-                    placeholder="Enter your child's registered student email"
+                    placeholder="Enter child's student email"
                     className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-navy mb-1">
+                    Guardian Invitation Code (Required)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    {...register("guardianInviteCode")}
+                    placeholder="e.g., PHX-GDN-XXXX-XXXX"
+                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs font-mono text-navy"
                   />
                 </div>
                 <div>
@@ -399,6 +412,9 @@ export default function RegisterPage() {
                     placeholder="Mother / Father / Guardian"
                     className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
                   />
+                </div>
+                <div className="sm:col-span-3 text-[11px] text-navy-600">
+                  For child safety, ask your student (in <strong>Profile &amp; Settings</strong>) or school administrator for a one-time Guardian Invitation Code.
                 </div>
               </div>
             )}

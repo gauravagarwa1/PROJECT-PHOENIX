@@ -30,9 +30,11 @@ export default function StudentProjectLibraryPage() {
   const filtered = useMemo(() => {
     return db.projects
       .filter((p) => {
-        const sp = db.studentProjects.find(
-          (item) => item.studentId === student.id && item.projectId === p.id
-        );
+        const sp = student
+          ? db.studentProjects.find(
+              (item) => item.studentId === student.id && item.projectId === p.id
+            )
+          : undefined;
         if (onlyBookmarked && !sp?.bookmarked) return false;
         if (stageFilter !== "all" && p.stageId !== stageFilter) return false;
         if (domainFilter !== "all" && p.domain !== domainFilter) return false;
@@ -52,7 +54,7 @@ export default function StudentProjectLibraryPage() {
   }, [
     db.projects,
     db.studentProjects,
-    student.id,
+    student,
     onlyBookmarked,
     stageFilter,
     domainFilter,
@@ -60,6 +62,18 @@ export default function StudentProjectLibraryPage() {
     query,
     sortBy,
   ]);
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Search className="h-6 w-6" />}
+          title="Student profile loading"
+          description="The project library will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   return (
     <PortalShell role="student">

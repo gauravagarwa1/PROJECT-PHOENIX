@@ -22,6 +22,18 @@ export default function StudentMyProjectsPage() {
   const student = getActiveStudent(db);
   const [tab, setTab] = useState<(typeof TABS)[number]["key"]>("all");
 
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<FolderKanban className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your project workspace will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const items = db.studentProjects.filter((sp) => {
     if (sp.studentId !== student.id) return false;
     if (tab === "active") return sp.status === "in_progress" || sp.status === "draft" || sp.status === "not_started";

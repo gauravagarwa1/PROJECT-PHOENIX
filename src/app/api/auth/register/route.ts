@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
@@ -8,10 +9,12 @@ import {
   validatePasswordStrength,
 } from "@/lib/auth";
 import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
+import { hashGuardianInviteCode } from "@/lib/guardianInvite";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
   readServerDb,
+  RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
 import {
@@ -48,6 +51,7 @@ const registerSchema = z.object({
   age: z.coerce.number().min(10).max(80).optional(),
   primaryInterest: z.string().optional(),
   childEmail: z.string().optional(),
+  guardianInviteCode: z.string().trim().optional(),
   relation: z.string().optional(),
   companyName: z.string().optional(),
   industry: z.string().optional(),
@@ -116,22 +120,39 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Protect administrator registration if invite code is configured in production
-    if (
-      input.role === "admin" &&
-      process.env.PHOENIX_ADMIN_INVITE_CODE &&
-      input.adminInviteCode !== process.env.PHOENIX_ADMIN_INVITE_CODE
-    ) {
-      return NextResponse.json(
-        { ok: false, error: "Valid administrator invite code is required." },
-        { status: 403 }
-      );
+    // Protect administrator registration: require invite code always in production,
+    // and enforce matching whenever PHOENIX_ADMIN_INVITE_CODE is configured.
+    if (input.role === "admin") {
+      const configuredCode = process.env.PHOENIX_ADMIN_INVITE_CODE?.trim() ?? "";
+      if (process.env.NODE_ENV === "production" && !configuredCode) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "Self-registration for institution administrators is disabled unless PHOENIX_ADMIN_INVITE_CODE is configured.",
+          },
+          { status: 403 }
+        );
+      }
+      if (configuredCode) {
+        const providedBuf = Buffer.from(input.adminInviteCode?.trim() ?? "");
+        const expectedBuf = Buffer.from(configuredCode);
+        const matches =
+          providedBuf.length === expectedBuf.length &&
+          crypto.timingSafeEqual(providedBuf, expectedBuf);
+        if (!matches) {
+          return NextResponse.json(
+            { ok: false, error: "Valid administrator invite code is required." },
+            { status: 403 }
+          );
+        }
+      }
     }
 
     const now = new Date().toISOString();
     const idSuffix = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const accountId = `acc-${idSuffix}`;
-    const institution = input.institution?.trim() || "Phoenix International School";
+    let institution = input.institution?.trim() || "Phoenix International School";
     const location = input.location?.trim() || "India";
     let linkedProfileId = `prof-${idSuffix}`;
     let title = "Member";
@@ -203,13 +224,15 @@ export async function POST(req: NextRequest) {
         ...db.teachers,
       ];
     } else if (input.role === "parent") {
-      // Security fix: NEVER silently fall back to an unrelated child (such as db.students[0])!
+      // Require BOTH child's registered student email AND a valid single-use Guardian Invite Code
       const childEmail = input.childEmail?.trim().toLowerCase();
-      if (!childEmail) {
+      const rawInviteCode = input.guardianInviteCode?.trim();
+      if (!childEmail || !rawInviteCode) {
         return NextResponse.json(
           {
             ok: false,
-            error: "Please enter your child's registered student email to link your parent account securely.",
+            error:
+              "Please enter both your child's registered student email and a valid guardian invitation code.",
           },
           { status: 400 }
         );
@@ -221,14 +244,44 @@ export async function POST(req: NextRequest) {
         return NextResponse.json(
           {
             ok: false,
-            error: `No registered student found for '${childEmail}'. Register the student account first or verify the email.`,
+            error: `No registered student found for '${childEmail}'. Verify the student email first.`,
           },
           { status: 404 }
         );
       }
 
+      const expectedHash = hashGuardianInviteCode(rawInviteCode);
+      const nowMs = Date.now();
+      const validInvite = (db.guardianInvites ?? []).find(
+        (inv) =>
+          inv.studentId === matchedChild.id &&
+          inv.codeHash === expectedHash &&
+          !inv.usedAt &&
+          new Date(inv.expiresAt).getTime() > nowMs
+      );
+      if (!validInvite) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              "Invalid, expired, or already used guardian invitation code for this student.",
+          },
+          { status: 403 }
+        );
+      }
+
       linkedProfileId = `par-${idSuffix}`;
       title = `Parent of ${matchedChild.name}`;
+      institution = matchedChild.institution;
+
+      nextDb.guardianInvites = (db.guardianInvites ?? []).map((inv) =>
+        inv.id === validInvite.id
+          ? { ...inv, usedAt: now, usedByParentId: linkedProfileId }
+          : inv
+      );
+      nextDb.students = db.students.map((st) =>
+        st.id === matchedChild.id ? { ...st, parentId: linkedProfileId } : st
+      );
       nextDb.parents = [
         {
           id: linkedProfileId,
@@ -258,6 +311,7 @@ export async function POST(req: NextRequest) {
     } else if (input.role === "recruiter") {
       linkedProfileId = `rec-${idSuffix}`;
       const compName = input.companyName?.trim() || institution;
+      institution = compName;
       title = `Talent Lead · ${compName}`;
       if (!db.companies.some((c) => c.name.toLowerCase() === compName.toLowerCase())) {
         nextDb.companies = [
@@ -288,6 +342,7 @@ export async function POST(req: NextRequest) {
       linkedProfileId,
       institution,
       createdAt: now,
+      sessionGeneration: 0,
     };
 
     nextDb.accounts = [newAccount, ...db.accounts];
@@ -301,7 +356,10 @@ export async function POST(req: NextRequest) {
       metadata: { linkedProfileId, role: newAccount.role },
     });
 
-    const saved = await writeServerDb(auditedDb);
+    const saved = await writeServerDb(auditedDb, {
+      expectedRevision: db.revision,
+      strictAudit: true,
+    });
 
     const sessionBase = {
       accountId: newAccount.id,
@@ -310,6 +368,7 @@ export async function POST(req: NextRequest) {
       name: newAccount.name,
       linkedProfileId: newAccount.linkedProfileId,
       isDemo: false,
+      gen: 0,
     };
 
     const token = signSessionToken(sessionBase);
@@ -337,6 +396,16 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Concurrent account registration conflict. Please retry.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof AuthConfigurationError ||
       err instanceof DatabaseConfigurationError ||

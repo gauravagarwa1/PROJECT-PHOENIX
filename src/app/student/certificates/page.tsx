@@ -14,6 +14,18 @@ export default function StudentCertificatesPage() {
   const student = getActiveStudent(db);
   const [previewCert, setPreviewCert] = useState<CertificateRecord | null>(null);
 
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Award className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your verified certificates will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const myCerts = db.certificates.filter((c) => c.studentId === student.id);
 
   return (

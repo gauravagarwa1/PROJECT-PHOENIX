@@ -1,8 +1,15 @@
 "use client";
 
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
-import { createSeedDatabase } from "@/data/seedDatabase";
-import { DemoSession, PhoenixRepository } from "@/services/phoenixRepository";
+import { createClientInitialDatabase } from "@/lib/emptyDatabase";
+import {
+  clearClientSession,
+  DemoSession,
+  exportDatabaseJsonText,
+  importDatabaseJsonText,
+  saveClientDatabaseCache,
+  saveClientSessionDirect,
+} from "@/lib/clientSession";
 import {
   AcademicStageId,
   ApplicationStatus,
@@ -145,8 +152,8 @@ interface PhoenixContextValue {
 const PhoenixContext = createContext<PhoenixContextValue | null>(null);
 
 export function PhoenixProvider({ children }: { children: React.ReactNode }) {
-  // Always start with deterministic seed shape so SSR and client initial render never hit React #418 hydration errors
-  const [db, setDb] = useState<PhoenixDatabase>(() => createSeedDatabase());
+  // Start with a zero-secret curriculum catalog skeleton so SSR and client initial render avoid React #418 and never bundle demo passwords or student PII
+  const [db, setDb] = useState<PhoenixDatabase>(() => createClientInitialDatabase());
   const [session, setSession] = useState<DemoSession | null>(null);
   const [isHydrated, setIsHydrated] = useState(false);
   const [syncStatus, setSyncStatus] = useState<"live" | "syncing" | "local">("syncing");
@@ -179,7 +186,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
       if (data.ok && data.db) {
         lastRevisionRef.current = data.revision ?? data.db.revision ?? 1;
         setDb(data.db);
-        PhoenixRepository.saveDatabase(data.db);
+        saveClientDatabaseCache(data.db);
         setSyncStatus("live");
       }
     } catch {
@@ -211,7 +218,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         }
         lastRevisionRef.current = data.revision ?? data.db.revision ?? lastRevisionRef.current;
         setDb(data.db);
-        PhoenixRepository.saveDatabase(data.db);
+        saveClientDatabaseCache(data.db);
         setSyncStatus("live");
         if (onSuccessToast) addToast(onSuccessToast);
         return true;
@@ -257,18 +264,18 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
           };
           if (data.ok && data.session && data.db) {
             lastRevisionRef.current = data.revision ?? data.db.revision ?? 1;
-            PhoenixRepository.saveSessionDirect(data.session);
-            PhoenixRepository.saveDatabase(data.db);
+            saveClientSessionDirect(data.session);
+            saveClientDatabaseCache(data.db);
             setSession(data.session);
             setDb(data.db);
             setSyncStatus("live");
           } else {
-            PhoenixRepository.clearSession();
+            clearClientSession();
             setSession(null);
             setSyncStatus("local");
           }
         } else {
-          PhoenixRepository.clearSession();
+          clearClientSession();
           setSession(null);
           setSyncStatus("local");
         }
@@ -348,12 +355,12 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== "undefined") {
           window.localStorage.removeItem("phoenix_active_student_id");
         }
-        PhoenixRepository.saveSessionDirect(data.session);
+        saveClientSessionDirect(data.session);
         setSession(data.session);
         if (data.db) {
           lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
           setDb(data.db);
-          PhoenixRepository.saveDatabase(data.db);
+          saveClientDatabaseCache(data.db);
         }
         addToast({
           title: `Signed in as ${data.session.name}`,
@@ -388,12 +395,12 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== "undefined") {
           window.localStorage.removeItem("phoenix_active_student_id");
         }
-        PhoenixRepository.saveSessionDirect(data.session);
+        saveClientSessionDirect(data.session);
         setSession(data.session);
         if (data.db) {
           lastRevisionRef.current = data.db.revision ?? lastRevisionRef.current;
           setDb(data.db);
-          PhoenixRepository.saveDatabase(data.db);
+          saveClientDatabaseCache(data.db);
         }
         addToast({
           title: `Account Created! Welcome, ${data.session.name}`,
@@ -433,11 +440,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== "undefined") {
           window.localStorage.removeItem("phoenix_active_student_id");
         }
-        PhoenixRepository.saveSessionDirect(data.session);
+        saveClientSessionDirect(data.session);
         setSession(data.session);
         if (data.db) {
           setDb(data.db);
-          PhoenixRepository.saveDatabase(data.db);
+          saveClientDatabaseCache(data.db);
         }
         addToast({
           title: `Entered ${role.charAt(0).toUpperCase() + role.slice(1)} Portal`,
@@ -458,10 +465,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
     } catch {
       // Ignore network errors on sign out
     }
-    PhoenixRepository.clearSession();
+    clearClientSession();
     if (typeof window !== "undefined") {
       window.localStorage.removeItem("phoenix_active_student_id");
     }
+    setDb(createClientInitialDatabase());
     setSession(null);
     addToast({ title: "Signed out & session revoked", variant: "info" });
   }, [addToast]);
@@ -479,7 +487,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
 
   const importJsonData = useCallback(
     (jsonText: string) => {
-      const res = PhoenixRepository.importDatabaseJson(jsonText);
+      const res = importDatabaseJsonText(jsonText);
       if (res.ok) {
         setDb(res.db);
         addToast({
@@ -496,7 +504,7 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
   );
 
   const exportJsonData = useCallback(() => {
-    return PhoenixRepository.exportDatabaseJson(db);
+    return exportDatabaseJsonText(db);
   }, [db]);
 
   const toggleBookmark = useCallback(

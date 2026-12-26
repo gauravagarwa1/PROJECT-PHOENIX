@@ -241,23 +241,57 @@ export function computeStreamEvidence(
   return suggestions.sort((a, b) => b.affinityScore - a.affinityScore);
 }
 
+const ADULT_RECRUITMENT_STAGES = new Set([
+  "stage_4_graduation",
+  "stage_5_career_prep",
+  "stage_6_employment",
+]);
+
+function computeLiveAgeYears(dob: string, now: Date): number | null {
+  const match = dob.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const d = new Date(Date.UTC(year, month - 1, day));
+  if (d.getUTCFullYear() !== year || d.getUTCMonth() !== month - 1 || d.getUTCDate() !== day) {
+    return null;
+  }
+  let age = now.getUTCFullYear() - year;
+  const m = now.getUTCMonth() + 1;
+  const dayNow = now.getUTCDate();
+  if (m < month || (m === month && dayNow < day)) age -= 1;
+  return age;
+}
+
 /**
  * STRICT PRIVACY & CHILD-SAFETY GUARD:
  * Recruiters may ONLY discover adult Graduation/Career-Prep candidates
  * who have explicitly set `isAdultEligibleForRecruitment === true` AND
- * `consentToRecruiterDiscovery === true`. School-age profiles (Class 6–12)
- * are NEVER returned.
+ * `consentToRecruiterDiscovery === true`, with verified adult age on current date.
+ * School-age profiles (Class 6–12) and unverified DOBs are NEVER returned.
  */
-export function getEligibleRecruiterCandidates(students: StudentProfile[]): StudentProfile[] {
-  return students.filter(
-    (s) =>
-      s.age >= 18 &&
-      s.isAdultEligibleForRecruitment === true &&
-      s.consentToRecruiterDiscovery === true &&
-      (s.stageId === "stage_4_graduation" ||
-        s.stageId === "stage_5_career_prep" ||
-        s.stageId === "stage_6_employment")
-  );
+export function getEligibleRecruiterCandidates(
+  students: StudentProfile[],
+  options?: { includeDemo?: boolean; now?: Date }
+): StudentProfile[] {
+  const includeDemo = options?.includeDemo ?? true;
+  const now = options?.now ?? new Date();
+
+  return students.filter((s) => {
+    if (!includeDemo && s.isDemo === true) {
+      return false;
+    }
+    if (!ADULT_RECRUITMENT_STAGES.has(s.stageId)) return false;
+    if (s.isAdultEligibleForRecruitment !== true) return false;
+    if (s.consentToRecruiterDiscovery !== true) return false;
+    if (s.dobVerified === false) return false;
+    if (s.dateOfBirth !== undefined) {
+      const liveAge = computeLiveAgeYears(s.dateOfBirth, now);
+      return liveAge !== null && liveAge >= 18;
+    }
+    return s.age >= 18;
+  });
 }
 
 export function computeCandidateJobMatch(

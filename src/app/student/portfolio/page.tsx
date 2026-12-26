@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Award, CheckCircle2, FileCheck2, MapPin, Printer } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -12,6 +12,18 @@ import { getActiveStudent } from "@/lib/studentHelpers";
 export default function StudentPortfolioPage() {
   const { db } = usePhoenix();
   const student = getActiveStudent(db);
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Award className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your verified portfolio showcase will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const approvedProjects = db.studentProjects.filter(
     (sp) => sp.studentId === student.id && sp.status === "approved"

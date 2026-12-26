@@ -53,15 +53,47 @@ const ROLE_ICON: Record<UserRole, React.ReactNode> = {
   recruiter: <Briefcase className="h-5 w-5" />,
 };
 
+interface PublicDemoCard {
+  id: string;
+  role: UserRole;
+  email: string;
+  name: string;
+  title: string;
+}
+
 export default function LoginPage() {
   const reduce = useReducedMotion();
-  const { db, loginWithCredentials, quickLoginRole } = usePhoenix();
+  const { loginWithCredentials, quickLoginRole } = usePhoenix();
   const [hydrated, setHydrated] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [selectedRole, setSelectedRole] = useState<UserRole>("student");
+  const [registeredCount, setRegisteredCount] = useState<number>(0);
+  const [demoCards, setDemoCards] = useState<PublicDemoCard[]>([]);
+  const [serverDemoEnabled, setServerDemoEnabled] = useState<boolean>(false);
 
   useEffect(() => {
     setHydrated(true);
+    fetch("/api/auth/meta", { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: {
+        ok?: boolean;
+        demoAuthEnabled?: boolean;
+        registeredAccountsCount?: number;
+        demoCards?: PublicDemoCard[];
+      }) => {
+        if (typeof data.registeredAccountsCount === "number") {
+          setRegisteredCount(data.registeredAccountsCount);
+        }
+        if (typeof data.demoAuthEnabled === "boolean") {
+          setServerDemoEnabled(data.demoAuthEnabled);
+        }
+        if (Array.isArray(data.demoCards)) {
+          setDemoCards(data.demoCards);
+        }
+      })
+      .catch(() => {
+        // Keep defaults gracefully
+      });
   }, []);
 
   const {
@@ -80,7 +112,6 @@ export default function LoginPage() {
   const handleSelectCard = (role: UserRole, email: string) => {
     setSelectedRole(role);
     setValue("email", email, { shouldValidate: true });
-    setValue("password", "Phoenix123", { shouldValidate: true });
     setAuthError(null);
   };
 
@@ -104,14 +135,11 @@ export default function LoginPage() {
     window.location.assign(resolvePostLoginPath(role));
   };
 
-  const demoAccounts = db.accounts.filter(
-    (a) => a.isDemo || a.email.endsWith("@phoenix.demo")
-  );
   const demoAuthVisible =
+    serverDemoEnabled ||
     process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "true" ||
     (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH !== "false" &&
       process.env.NODE_ENV !== "production");
-  const realAccountsCount = db.accounts.length - demoAccounts.length;
 
   return (
     <div className="min-h-screen bg-phoenix-soft py-10 px-4 sm:px-6 lg:px-8 flex flex-col justify-center">
@@ -126,7 +154,7 @@ export default function LoginPage() {
           </Link>
           <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-semibold text-emerald-800">
             <ShieldCheck className="h-3.5 w-3.5" />
-            Real-Time Signed Session Auth · {realAccountsCount} Registered + 6 Demo Sandbox Accounts
+            Real-Time Signed Session Auth · {registeredCount} Registered Account{registeredCount === 1 ? "" : "s"}
           </span>
         </div>
 
@@ -216,19 +244,19 @@ export default function LoginPage() {
           </div>
 
           {/* Optional Quick Sandbox Role Cards */}
-          {demoAuthVisible && (
+          {demoAuthVisible && demoCards.length > 0 && (
           <div className="lg:col-span-7 rounded-3xl border border-phoenix-200 bg-white p-6 sm:p-8 shadow-card space-y-5">
             <div>
               <h2 className="text-xl font-extrabold text-navy font-display">
                 Quick Role Sandbox (Optional)
               </h2>
               <p className="text-xs text-navy-600 mt-1">
-                Want to explore pre-seeded workflows before creating your own account? Click any role card to populate credentials (password: <code className="bg-phoenix-50 px-1.5 py-0.5 rounded font-bold text-phoenix-800">Phoenix123</code>) or use <strong>Instant Enter</strong>.
+                Want to explore pre-seeded workflows before creating your own account? Click <strong>Instant Enter</strong> on any role card below.
               </p>
             </div>
 
             <div className="grid sm:grid-cols-2 gap-3.5">
-              {demoAccounts.map((acc) => {
+              {demoCards.map((acc) => {
                 const isSelected = selectedRole === acc.role;
                 return (
                   <div

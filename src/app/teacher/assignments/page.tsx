@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
 import { FolderPlus } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader, ProjectStatusBadge } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveTeacher } from "@/lib/studentHelpers";
@@ -38,6 +38,18 @@ export default function TeacherAssignmentsPage() {
       note: "Focus on comparing peak-hour congestion weights and document algorithm trade-offs.",
     },
   });
+
+  if (!teacher) {
+    return (
+      <PortalShell role="teacher">
+        <EmptyState
+          icon={<FolderPlus className="h-6 w-6" />}
+          title="Teacher profile loading"
+          description="Project assignment controls will appear once your faculty profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const onSubmit = (vals: AssignValues) => {
     assignProject({

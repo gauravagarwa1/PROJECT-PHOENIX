@@ -1,4 +1,4 @@
-import { DemoSession, PhoenixRepository } from "@/services/phoenixRepository";
+import { DemoSession, loadClientSession } from "@/lib/clientSession";
 import {
   CounsellorProfile,
   ParentProfile,
@@ -12,7 +12,7 @@ const ACTIVE_PREVIEW_STUDENT_KEY = "phoenix_active_student_id";
 export function getActiveStudent(
   db: PhoenixDatabase,
   explicitSession?: DemoSession | null
-): StudentProfile {
+): StudentProfile | undefined {
   if (typeof window !== "undefined") {
     const savedId = window.localStorage.getItem(ACTIVE_PREVIEW_STUDENT_KEY);
     if (savedId) {
@@ -20,7 +20,7 @@ export function getActiveStudent(
       if (found) return found;
     }
   }
-  const activeSession = explicitSession ?? PhoenixRepository.loadSession();
+  const activeSession = explicitSession ?? loadClientSession();
   if (activeSession?.role === "student") {
     const own = db.students.find((s) => s.id === activeSession.linkedProfileId);
     if (own) return own;
@@ -62,8 +62,8 @@ export function canAccessJobDiscovery(
 export function getActiveTeacher(
   db: PhoenixDatabase,
   explicitSession?: DemoSession | null
-): TeacherProfile {
-  const activeSession = explicitSession ?? PhoenixRepository.loadSession();
+): TeacherProfile | undefined {
+  const activeSession = explicitSession ?? loadClientSession();
   if (activeSession?.role === "teacher") {
     const own = db.teachers.find((t) => t.id === activeSession.linkedProfileId);
     if (own) return own;
@@ -74,8 +74,8 @@ export function getActiveTeacher(
 export function getActiveParent(
   db: PhoenixDatabase,
   explicitSession?: DemoSession | null
-): ParentProfile {
-  const activeSession = explicitSession ?? PhoenixRepository.loadSession();
+): ParentProfile | undefined {
+  const activeSession = explicitSession ?? loadClientSession();
   if (activeSession?.role === "parent") {
     const own = db.parents.find((p) => p.id === activeSession.linkedProfileId);
     if (own) return own;
@@ -86,8 +86,8 @@ export function getActiveParent(
 export function getActiveCounsellor(
   db: PhoenixDatabase,
   explicitSession?: DemoSession | null
-): CounsellorProfile {
-  const activeSession = explicitSession ?? PhoenixRepository.loadSession();
+): CounsellorProfile | undefined {
+  const activeSession = explicitSession ?? loadClientSession();
   if (activeSession?.role === "counsellor") {
     const own = db.counsellors.find((c) => c.id === activeSession.linkedProfileId);
     if (own) return own;

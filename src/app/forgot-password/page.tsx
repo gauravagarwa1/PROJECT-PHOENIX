@@ -18,7 +18,6 @@ export default function ForgotPasswordPage() {
   const [result, setResult] = useState<{
     message: string;
     deliveryMode?: string;
-    devResetPath?: string;
   } | null>(null);
 
   const {
@@ -52,7 +51,6 @@ export default function ForgotPasswordPage() {
       setResult({
         message: data.message ?? "Password reset request submitted.",
         deliveryMode: data.deliveryMode,
-        devResetPath: data.devResetPath,
       });
     } catch {
       setErrorMsg("Network error while requesting password reset.");
@@ -120,17 +118,6 @@ export default function ForgotPasswordPage() {
                   <CheckCircle2 className="h-4 w-4 text-emerald-700 shrink-0 mt-0.5" />
                   <p className="leading-relaxed">{result.message}</p>
                 </div>
-                {result.devResetPath && (
-                  <div className="pt-1">
-                    <Link
-                      href={result.devResetPath}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800 transition"
-                    >
-                      Open Reset Password Page
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
-                  </div>
-                )}
               </div>
             )}
 

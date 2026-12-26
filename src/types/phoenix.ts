@@ -57,6 +57,8 @@ export interface DemoAccount {
   linkedProfileId: string;
   institution?: string;
   createdAt?: string;
+  sessionGeneration?: number;
+  passwordUpdatedAt?: string;
 }
 
 export interface RubricCriterion {
@@ -225,6 +227,9 @@ export interface StudentProfile {
   age: number;
   isAdultEligibleForRecruitment: boolean; // Strictly false for Class 6-12!
   consentToRecruiterDiscovery: boolean; // Explicit opt-in for Stage 4/5/6 adults
+  dateOfBirth?: string; // ISO YYYY-MM-DD when provided for live server-side age verification
+  dobVerified?: boolean; // Explicit false blocks adult eligibility even if age/DOB exists
+  isDemo?: boolean;
   institution: string;
   stream?: StreamType;
   degree?: string;
@@ -347,6 +352,8 @@ export interface JobPosting {
   id: string;
   companyId: string;
   companyName: string;
+  recruiterProfileId?: string;
+  createdByAccountId?: string;
   title: string;
   location: string;
   workMode: "Hybrid" | "Remote" | "On-site";
@@ -365,7 +372,8 @@ export type ApplicationStatus =
   | "shortlisted"
   | "interview_scheduled"
   | "offer_extended"
-  | "declined";
+  | "declined"
+  | "Consent Withdrawn";
 
 export interface JobApplication {
   id: string;
@@ -389,7 +397,7 @@ export interface InterviewRecord {
   scheduledFor: string;
   mode: "Video Panel" | "Technical Assessment" | "Portfolio Walkthrough";
   interviewer: string;
-  status: "scheduled" | "completed" | "rescheduled";
+  status: "scheduled" | "completed" | "rescheduled" | "Consent Withdrawn";
   notes?: string;
 }
 
@@ -474,6 +482,21 @@ export interface PasswordResetRecord {
   deliveryMethod: "email" | "admin_assisted" | "dev_local";
 }
 
+export interface GuardianInviteRecord {
+  id: string;
+  studentId: string;
+  studentEmail: string;
+  studentName: string;
+  institution: string;
+  codeHash?: string;
+  expiresAt: string;
+  usedAt?: string;
+  usedByParentId?: string;
+  createdByUserId: string;
+  createdByRole: UserRole;
+  createdAt: string;
+}
+
 export interface ParentTeacherMessage {
   id: string;
   studentId: string;
@@ -516,6 +539,7 @@ export interface PhoenixDatabase {
   notifications: NotificationItem[];
   revokedSessions?: RevokedSessionRecord[];
   passwordResets?: PasswordResetRecord[];
+  guardianInvites?: GuardianInviteRecord[];
   parentTeacherMessages?: ParentTeacherMessage[];
   consentRecords?: ConsentRecord[];
   auditLogs?: AuditLogRecord[];

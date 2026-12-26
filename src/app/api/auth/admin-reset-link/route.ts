@@ -2,13 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   appendAuditLog,
+  isSameInstitution,
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
-import { issuePasswordResetForAccount } from "@/lib/passwordReset";
+import {
+  issuePasswordResetForAccount,
+  resolveRequestOrigin,
+  sendPasswordResetEmail,
+} from "@/lib/passwordReset";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
+  RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
 
@@ -59,19 +65,107 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const issued = issuePasswordResetForAccount(db, targetAccount, "admin_assisted");
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  if (!isSameInstitution(actorAccount?.institution, targetAccount.institution)) {
+    const blockedDb = appendAuditLog(db, {
+      actorUserId: actor.accountId,
+      actorRole: actor.role,
+      action: "ADMIN_CROSS_TENANT_RESET_BLOCKED",
+      targetType: "account",
+      targetId: targetAccount.id,
+      metadata: {
+        actorInstitution: actorAccount?.institution ?? "",
+        targetInstitution: targetAccount.institution ?? "",
+      },
+    });
+    try {
+      await writeServerDb(blockedDb, {
+        expectedRevision: db.revision,
+        strictAudit: true,
+      });
+    } catch (auditErr) {
+      if (auditErr instanceof RevisionConflictError) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: "Concurrent state update during security check. Please retry.",
+            code: "REVISION_CONFLICT",
+          },
+          { status: 409 }
+        );
+      }
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            auditErr instanceof Error
+              ? auditErr.message
+              : "Failed to persist security audit event; blocking request.",
+        },
+        { status: 503 }
+      );
+    }
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Forbidden: cannot initiate password resets across different institutions.",
+      },
+      { status: 403 }
+    );
+  }
+
+  if (!process.env.RESEND_API_KEY?.trim()) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          "Email delivery (RESEND_API_KEY) is required to send reset links securely without exposing tokens in API responses.",
+      },
+      { status: 503 }
+    );
+  }
+
+  const issued = issuePasswordResetForAccount(db, targetAccount, "email");
+  const origin = resolveRequestOrigin(req);
+  const resetUrl = `${origin}/reset-password?token=${issued.rawToken}`;
+
+  const emailRes = await sendPasswordResetEmail(
+    targetAccount.email,
+    targetAccount.name,
+    resetUrl
+  );
+  if (!emailRes.sent) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: emailRes.error ?? "Failed to dispatch password reset email.",
+      },
+      { status: 502 }
+    );
+  }
+
   const nextDb = appendAuditLog(issued.nextDb, {
     actorUserId: actor.accountId,
     actorRole: actor.role,
-    action: "ADMIN_ISSUED_PASSWORD_RESET",
+    action: "ADMIN_DISPATCHED_PASSWORD_RESET_EMAIL",
     targetType: "account",
     targetId: targetAccount.id,
-    metadata: { targetEmail: targetAccount.email },
+    metadata: { targetAccountId: targetAccount.id },
   });
 
   try {
-    await writeServerDb(nextDb);
+    await writeServerDb(nextDb, { expectedRevision: db.revision, strictAudit: true });
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Concurrent password reset conflict. Please retry.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof DatabaseConfigurationError ||
       err instanceof DatabasePersistenceError
@@ -86,8 +180,9 @@ export async function POST(req: NextRequest) {
 
   return NextResponse.json({
     ok: true,
-    resetPath: `/reset-password?token=${issued.rawToken}`,
+    deliveredVia: "email",
     expiresAt: issued.record.expiresAt,
     accountEmail: targetAccount.email,
+    message: `Password reset email dispatched securely to ${targetAccount.email}.`,
   });
 }

@@ -30,8 +30,24 @@ export default function RecruiterApplicationsPage() {
 
       <div className="space-y-4">
         {db.applications.map((app) => {
-          const cand = db.students.find((s) => s.id === app.candidateId);
           const job = db.jobs.find((j) => j.id === app.jobId);
+          if (app.status === "Consent Withdrawn") {
+            return (
+              <HoverLiftCard key={app.id} className="p-5 flex flex-wrap items-center justify-between gap-4 bg-slate-50">
+                <div className="space-y-1 max-w-xl">
+                  <div className="flex items-center gap-2">
+                    <span className="text-base font-bold text-slate-600">
+                      Candidate (Privacy Redacted)
+                    </span>
+                    <ApplicationStatusBadge status={app.status} />
+                  </div>
+                  <p className="text-xs font-semibold text-navy-600">{job?.title}</p>
+                  <p className="text-xs text-slate-500">{app.coverNote}</p>
+                </div>
+              </HoverLiftCard>
+            );
+          }
+          const cand = db.students.find((s) => s.id === app.candidateId);
           if (!cand || !cand.isAdultEligibleForRecruitment || !cand.consentToRecruiterDiscovery) {
             return null;
           }

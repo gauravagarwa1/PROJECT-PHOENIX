@@ -30,11 +30,23 @@ export default function StudentAIFeedbackPage() {
   const { db } = usePhoenix();
   const student = getActiveStudent(db);
 
-  const evaluatedItems = db.studentProjects.filter(
-    (sp) => sp.studentId === student.id && sp.aiReport
-  );
+  const evaluatedItems = student
+    ? db.studentProjects.filter((sp) => sp.studentId === student.id && sp.aiReport)
+    : [];
 
   const [selectedId, setSelectedId] = useState<string>(evaluatedItems[0]?.id ?? "");
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Sparkles className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your AI evaluation reports will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
   const activeItem =
     evaluatedItems.find((i) => i.id === selectedId) ?? evaluatedItems[0];
 

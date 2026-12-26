@@ -7,14 +7,18 @@ import {
 } from "@/lib/auth";
 import { appendAuditLog } from "@/lib/authorization";
 import {
-  checkLoginRateLimit,
+  checkAndRecordDistributedRateLimit,
+  clearDistributedRateLimitBuckets,
   clearFailedLogins,
+  clearLoginRateKeys,
+  extractClientIp,
   recordFailedLogin,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
   readServerDb,
+  RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
 
@@ -45,12 +49,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "local";
-    const rateKey = `reset:ip:${ip}`;
-    const limit = checkLoginRateLimit(rateKey);
+    const ip = extractClientIp(req);
+    const rateKey =
+      ip === "untrusted-proxy"
+        ? `reset:token:${parsed.data.token.slice(0, 12)}`
+        : `reset:ip:${ip}`;
+    const limit = await checkAndRecordDistributedRateLimit("reset_password", rateKey, {
+      maxAttempts: 5,
+      consume: false,
+    });
     if (!limit.allowed) {
       return NextResponse.json(
         {
@@ -80,6 +87,10 @@ export async function POST(req: NextRequest) {
 
     if (!record) {
       recordFailedLogin(rateKey);
+      await checkAndRecordDistributedRateLimit("reset_password", rateKey, {
+        maxAttempts: 5,
+        consume: true,
+      });
       return NextResponse.json(
         {
           ok: false,
@@ -94,6 +105,10 @@ export async function POST(req: NextRequest) {
     );
     if (!account) {
       recordFailedLogin(rateKey);
+      await checkAndRecordDistributedRateLimit("reset_password", rateKey, {
+        maxAttempts: 5,
+        consume: true,
+      });
       return NextResponse.json(
         { ok: false, error: "Account is unavailable for password reset." },
         { status: 400 }
@@ -105,7 +120,12 @@ export async function POST(req: NextRequest) {
       if (a.id !== account.id) return a;
       const { password: _legacy, ...rest } = a;
       void _legacy;
-      return { ...rest, passwordHash: nextHash };
+      return {
+        ...rest,
+        passwordHash: nextHash,
+        sessionGeneration: (a.sessionGeneration ?? 0) + 1,
+        passwordUpdatedAt: nowIso,
+      };
     });
 
     const nextResets = (db.passwordResets ?? []).map((r) =>
@@ -123,7 +143,7 @@ export async function POST(req: NextRequest) {
         actorRole: account.role,
         action: "AUTH_PASSWORD_RESET_COMPLETED",
         targetType: "account",
-        targetId: account.id,
+        targetId: account.email.toLowerCase(),
       }
     );
 
@@ -144,15 +164,32 @@ export async function POST(req: NextRequest) {
       ].slice(0, 100),
     };
 
-    await writeServerDb(nextDb);
+    await writeServerDb(nextDb, { expectedRevision: db.revision, strictAudit: true });
     clearFailedLogins(rateKey);
-    clearFailedLogins(`email:${account.email.toLowerCase()}`);
+    clearLoginRateKeys(ip, account.email);
+    await Promise.all([
+      clearDistributedRateLimitBuckets("reset_password", [rateKey]),
+      clearDistributedRateLimitBuckets("login", [
+        `${ip}:${account.email.toLowerCase()}`,
+        `acct:${account.email.toLowerCase()}`,
+      ]),
+    ]);
 
     return NextResponse.json({
       ok: true,
       message: "Your password has been updated. You can now sign in with your new password.",
     });
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Concurrent password reset conflict. Please retry.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof DatabaseConfigurationError ||
       err instanceof DatabasePersistenceError

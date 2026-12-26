@@ -1,11 +1,19 @@
 import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { appendAuditLog, isSessionRevoked } from "@/lib/authorization";
-import { readServerDb, writeServerDb } from "@/lib/serverDb";
+import {
+  DatabaseConfigurationError,
+  DatabasePersistenceError,
+  mirrorRevokedSessionDirect,
+  readServerDb,
+  writeServerDb,
+} from "@/lib/serverDb";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  let revocationError: string | null = null;
+
   try {
     const token = req.cookies.get(SESSION_COOKIE_NAME)?.value;
     const payload = verifySessionToken(token);
@@ -13,16 +21,17 @@ export async function POST(req: NextRequest) {
       const db = await readServerDb();
       if (!isSessionRevoked(db, payload.jti)) {
         const now = new Date().toISOString();
+        const revRecord = {
+          jti: payload.jti,
+          userId: payload.accountId,
+          revokedAt: now,
+          expiresAt: new Date(payload.exp * 1000).toISOString(),
+        };
         const nextDb = appendAuditLog(
           {
             ...db,
             revokedSessions: [
-              {
-                jti: payload.jti,
-                userId: payload.accountId,
-                revokedAt: now,
-                expiresAt: new Date(payload.exp * 1000).toISOString(),
-              },
+              revRecord,
               ...(db.revokedSessions ?? []).filter(
                 (r) => new Date(r.expiresAt).getTime() > Date.now()
               ),
@@ -36,14 +45,32 @@ export async function POST(req: NextRequest) {
             targetId: payload.jti,
           }
         );
-        await writeServerDb(nextDb);
+        const [, mirrorRes] = await Promise.all([
+          writeServerDb(nextDb),
+          mirrorRevokedSessionDirect(revRecord),
+        ]);
+        if (!mirrorRes.ok) {
+          revocationError = mirrorRes.error ?? "Failed to persist session revocation.";
+        }
       }
     }
-  } catch {
-    // Still clear cookie even if server store unavailable
+  } catch (err) {
+    revocationError =
+      err instanceof DatabaseConfigurationError || err instanceof DatabasePersistenceError
+        ? err.message
+        : "Unable to verify or persist session revocation.";
   }
 
-  const res = NextResponse.json({ ok: true });
+  const res = revocationError
+    ? NextResponse.json(
+        {
+          ok: false,
+          error: `Browser session cleared, but server revocation failed: ${revocationError}`,
+        },
+        { status: 503 }
+      )
+    : NextResponse.json({ ok: true });
+
   res.cookies.set(SESSION_COOKIE_NAME, "", {
     httpOnly: true,
     sameSite: "lax",

@@ -102,8 +102,9 @@ export function ApplicationStatusBadge({ status }: { status: ApplicationStatus }
     interview_scheduled: { label: "Interview Scheduled", cls: "bg-amber-100 text-amber-800" },
     offer_extended: { label: "Offer Extended", cls: "bg-emerald-100 text-emerald-800" },
     declined: { label: "Declined", cls: "bg-rose-100 text-rose-700" },
+    "Consent Withdrawn": { label: "Consent Withdrawn", cls: "bg-slate-200 text-slate-700" },
   };
-  const info = map[status];
+  const info = map[status] ?? { label: status, cls: "bg-slate-100 text-slate-700" };
   return (
     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${info.cls}`}>
       {info.label}

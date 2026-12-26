@@ -14,7 +14,7 @@ import {
   YAxis,
 } from "recharts";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedCounter, AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
@@ -27,7 +27,7 @@ export default function StudentSkillGapPage() {
 
   const defaultCareerId =
     db.careers.find((c) => c.id === "career-data-analyst")?.id ??
-    student.targetCareerId ??
+    student?.targetCareerId ??
     db.careers[0]?.id ??
     "";
 
@@ -35,10 +35,14 @@ export default function StudentSkillGapPage() {
 
   const career =
     db.careers.find((c) => c.id === selectedCareerId) ?? db.careers[0];
-  if (!career) {
+  if (!student || !career) {
     return (
       <PortalShell role="student">
-        <PageHeader badge="Skill Gap Analysis" title="Skill Gap Analysis" description="Career benchmarks are loading." />
+        <EmptyState
+          icon={<AlertCircle className="h-6 w-6" />}
+          title={!student ? "Student profile loading" : "Career benchmarks loading"}
+          description="Skill gap comparisons will appear once your profile finishes loading."
+        />
       </PortalShell>
     );
   }

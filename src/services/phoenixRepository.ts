@@ -1,5 +1,14 @@
 import { createSeedDatabase } from "@/data/seedDatabase";
 import {
+  clearClientSession,
+  DemoSession,
+  exportDatabaseJsonText,
+  importDatabaseJsonText,
+  loadClientSession,
+  saveClientDatabaseCache,
+  saveClientSessionDirect,
+} from "@/lib/clientSession";
+import {
   ApplicationStatus,
   CareerPrepProgress,
   CriterionScores,
@@ -18,19 +27,10 @@ import {
 } from "@/types/phoenix";
 import { evaluateSubmissionDeterministic } from "./aiEvaluationService";
 
-const DB_STORAGE_KEY = "phoenix_ecosystem_db_v1";
-const SESSION_STORAGE_KEY = "phoenix_demo_session_v1";
-const CURRENT_DB_VERSION = 1;
+export type { DemoSession };
 
-export interface DemoSession {
-  accountId: string;
-  role: UserRole;
-  email: string;
-  name: string;
-  linkedProfileId: string;
-  isDemo?: boolean;
-  loggedInAt: string;
-}
+const DB_STORAGE_KEY = "phoenix_ecosystem_db_v1";
+const CURRENT_DB_VERSION = 1;
 
 function isBrowser(): boolean {
   return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
@@ -85,12 +85,7 @@ export const PhoenixRepository = {
   },
 
   saveDatabase(db: PhoenixDatabase): void {
-    if (!isBrowser()) return;
-    try {
-      window.localStorage.setItem(DB_STORAGE_KEY, JSON.stringify(db));
-    } catch {
-      // Ignore quota failures gracefully
-    }
+    saveClientDatabaseCache(db);
   },
 
   resetDemoData(): PhoenixDatabase {
@@ -100,39 +95,15 @@ export const PhoenixRepository = {
   },
 
   exportDatabaseJson(db: PhoenixDatabase): string {
-    return JSON.stringify(db, null, 2);
+    return exportDatabaseJsonText(db);
   },
 
   importDatabaseJson(jsonText: string): { ok: true; db: PhoenixDatabase } | { ok: false; error: string } {
-    try {
-      const parsed: unknown = JSON.parse(jsonText);
-      if (!validateDatabaseShape(parsed)) {
-        return {
-          ok: false,
-          error: "Invalid Project Phoenix JSON format: missing required collections.",
-        };
-      }
-      this.saveDatabase(parsed);
-      return { ok: true, db: parsed };
-    } catch (err) {
-      return {
-        ok: false,
-        error: err instanceof Error ? err.message : "Failed to parse JSON.",
-      };
-    }
+    return importDatabaseJsonText(jsonText);
   },
 
   loadSession(): DemoSession | null {
-    if (!isBrowser()) return null;
-    try {
-      const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw) as Partial<DemoSession>;
-      if (!parsed.accountId || !parsed.role || !parsed.linkedProfileId) return null;
-      return parsed as DemoSession;
-    } catch {
-      return null;
-    }
+    return loadClientSession();
   },
 
   saveSession(account: DemoAccount): DemoSession {
@@ -145,22 +116,15 @@ export const PhoenixRepository = {
       isDemo: Boolean(account.isDemo),
       loggedInAt: new Date().toISOString(),
     };
-    if (isBrowser()) {
-      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-    }
-    return session;
+    return saveClientSessionDirect(session);
   },
 
   saveSessionDirect(session: DemoSession): DemoSession {
-    if (isBrowser()) {
-      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
-    }
-    return session;
+    return saveClientSessionDirect(session);
   },
 
   clearSession(): void {
-    if (!isBrowser()) return;
-    window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    clearClientSession();
   },
 
   // --- WORKFLOW MUTATIONS (Immutable updates returning updated PhoenixDatabase) ---
@@ -918,10 +882,23 @@ export const PhoenixRepository = {
     return next;
   },
 
-  markAllNotificationsRead(db: PhoenixDatabase, role: UserRole): PhoenixDatabase {
-    const updated = db.notifications.map((n) =>
-      n.recipientRole === role || n.recipientRole === "all" ? { ...n, read: true } : n
-    );
+  markAllNotificationsRead(
+    db: PhoenixDatabase,
+    role: UserRole,
+    recipientProfileId?: string,
+    isDemo = true
+  ): PhoenixDatabase {
+    const updated = db.notifications.map((n) => {
+      const roleMatch = n.recipientRole === role || n.recipientRole === "all";
+      if (!roleMatch) return n;
+      if (recipientProfileId) {
+        const ownerMatch = n.recipientProfileId
+          ? n.recipientProfileId === recipientProfileId
+          : isDemo;
+        return ownerMatch ? { ...n, read: true } : n;
+      }
+      return { ...n, read: true };
+    });
     const next = { ...db, notifications: updated };
     this.saveDatabase(next);
     return next;

@@ -1,15 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isSafeHttpUrl } from "@/lib/auth";
 import {
   appendAuditLog,
+  canAccessNotification,
   canAccessStudentRecord,
+  canRecruiterAccessJob,
+  isAdultStudentEligible,
+  isDiscoverableCandidate,
+  isSameInstitution,
   requireAuthenticatedActor,
   requireRole,
+  resolveRecruiterCompanyName,
   scopeDatabaseForActor,
 } from "@/lib/authorization";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
+  resetDemoRecordsPreservingCustomerData,
+  RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
 import { runAIEvaluationServer } from "@/services/aiEvaluationService";
@@ -410,6 +419,16 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
+        const trimmedUrl = op.payload.deliverableUrl.trim();
+        if (trimmedUrl && !isSafeHttpUrl(trimmedUrl)) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error: "Deliverable URL must be a valid http:// or https:// link.",
+            },
+            { status: 400 }
+          );
+        }
         const project = db.projects.find((p) => p.id === op.projectId);
         if (!project) {
           return NextResponse.json({ ok: false, error: "Project not found." }, { status: 404 });
@@ -419,7 +438,7 @@ export async function POST(req: NextRequest) {
           studentId: op.studentId,
           projectId: op.projectId,
           mode: op.mode,
-          payload: op.payload,
+          payload: { ...op.payload, deliverableUrl: trimmedUrl },
         });
         nextDb = res.db;
 
@@ -497,6 +516,10 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
+        const project = db.projects.find((p) => p.id === op.projectId);
+        if (!project) {
+          return NextResponse.json({ ok: false, error: "Project not found." }, { status: 404 });
+        }
         nextDb = PhoenixRepository.assignProjectToStudent(db, {
           studentId: op.studentId,
           projectId: op.projectId,
@@ -545,16 +568,15 @@ export async function POST(req: NextRequest) {
         if (actor.role !== "student" && actor.role !== "admin") {
           return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
         }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot edit student profile across institutions." },
+            { status: 403 }
+          );
+        }
 
-        // Enforce server-side child safety on consent changes
-        const isEligibleStage =
-          student.stageId === "stage_4_graduation" ||
-          student.stageId === "stage_5_career_prep" ||
-          student.stageId === "stage_6_employment";
-        const isVerifiedAdult =
-          student.age >= 18 &&
-          isEligibleStage &&
-          student.isAdultEligibleForRecruitment === true;
+        // Enforce server-side live adult eligibility on consent changes
+        const isVerifiedAdult = isAdultStudentEligible(student);
 
         const requestedConsent = op.patch.consentToRecruiterDiscovery;
         if (requestedConsent === true && !isVerifiedAdult) {
@@ -575,7 +597,21 @@ export async function POST(req: NextRequest) {
               : Boolean(isVerifiedAdult && student.consentToRecruiterDiscovery),
         };
         if (op.patch.name !== undefined) safePatch.name = op.patch.name;
-        if (op.patch.institution !== undefined) safePatch.institution = op.patch.institution;
+        if (op.patch.institution !== undefined) {
+          if (actor.role === "admin" && !actor.isDemo) {
+            const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+            if (
+              actorAccount?.institution &&
+              !isSameInstitution(actorAccount.institution, op.patch.institution)
+            ) {
+              return NextResponse.json(
+                { ok: false, error: "Forbidden: cannot reassign student across institutions." },
+                { status: 403 }
+              );
+            }
+          }
+          safePatch.institution = op.patch.institution;
+        }
         if (op.patch.classOrYear !== undefined) safePatch.classOrYear = op.patch.classOrYear;
         if (op.patch.rollNumber !== undefined) {
           safePatch.rollNumber = op.patch.rollNumber.trim() || undefined;
@@ -676,7 +712,23 @@ export async function POST(req: NextRequest) {
       case "create_job": {
         const roleErr = requireRole(actor, ["recruiter", "admin"]);
         if (roleErr) return roleErr;
-        nextDb = PhoenixRepository.createJobPosting(db, op.job);
+        const resolvedCompanyName =
+          actor.role === "recruiter"
+            ? resolveRecruiterCompanyName(actor, db)
+            : op.job.companyName.trim() || "Phoenix Partner";
+        const matchedCompany = db.companies.find(
+          (c) => c.name.trim().toLowerCase() === resolvedCompanyName.toLowerCase()
+        );
+        const authoritativeJob = {
+          ...op.job,
+          companyId:
+            matchedCompany?.id ??
+            (actor.role === "recruiter" ? `comp-${actor.linkedProfileId}` : op.job.companyId),
+          companyName: resolvedCompanyName,
+          ...(actor.role === "recruiter" ? { recruiterProfileId: actor.linkedProfileId } : {}),
+          createdByAccountId: actor.accountId,
+        };
+        nextDb = PhoenixRepository.createJobPosting(db, authoritativeJob);
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
           actorRole: actor.role,
@@ -690,7 +742,25 @@ export async function POST(req: NextRequest) {
       case "toggle_job_status": {
         const roleErr = requireRole(actor, ["recruiter", "admin"]);
         if (roleErr) return roleErr;
+        const targetJob = db.jobs.find((j) => j.id === op.jobId);
+        if (!targetJob) {
+          return NextResponse.json({ ok: false, error: "Job posting not found." }, { status: 404 });
+        }
+        if (!canRecruiterAccessJob(actor, targetJob, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify another company's job posting." },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.toggleJobStatus(db, op.jobId, op.status);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "JOB_STATUS_UPDATED",
+          targetType: "job",
+          targetId: op.jobId,
+          metadata: { status: op.status },
+        });
         break;
       }
 
@@ -701,13 +771,23 @@ export async function POST(req: NextRequest) {
         if (!candidate) {
           return NextResponse.json({ ok: false, error: "Candidate not found." }, { status: 404 });
         }
+        const job = db.jobs.find((j) => j.id === op.jobId);
+        if (!job) {
+          return NextResponse.json({ ok: false, error: "Job posting not found." }, { status: 404 });
+        }
+        if (actor.role === "recruiter" && !canRecruiterAccessJob(actor, job, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify applications for another company's job." },
+            { status: 403 }
+          );
+        }
         if (
-          !candidate.isAdultEligibleForRecruitment ||
-          candidate.age < 18 ||
-          (candidate.stageId !== "stage_4_graduation" &&
-            candidate.stageId !== "stage_5_career_prep" &&
-            candidate.stageId !== "stage_6_employment") ||
-          (actor.role === "recruiter" && !candidate.consentToRecruiterDiscovery)
+          !isAdultStudentEligible(candidate) ||
+          (actor.role === "recruiter" &&
+            !isDiscoverableCandidate(candidate, {
+              includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+              accounts: db.accounts,
+            }))
         ) {
           return NextResponse.json(
             {
@@ -720,10 +800,7 @@ export async function POST(req: NextRequest) {
         if (actor.role === "student" && candidate.id !== actor.linkedProfileId) {
           return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
         }
-        const job = db.jobs.find((j) => j.id === op.jobId);
-        const computedMatch = job
-          ? computeCandidateJobMatch(candidate, job, db.studentProjects).matchScore
-          : op.matchScore;
+        const computedMatch = computeCandidateJobMatch(candidate, job, db.studentProjects).matchScore;
 
         nextDb = PhoenixRepository.applyOrShortlistCandidate(db, {
           jobId: op.jobId,
@@ -750,19 +827,31 @@ export async function POST(req: NextRequest) {
         const candidate = db.students.find((s) => s.id === op.candidateId);
         if (
           !candidate ||
-          candidate.age < 18 ||
-          (candidate.stageId !== "stage_4_graduation" &&
-            candidate.stageId !== "stage_5_career_prep" &&
-            candidate.stageId !== "stage_6_employment") ||
-          !candidate.isAdultEligibleForRecruitment ||
-          !candidate.consentToRecruiterDiscovery
+          !isDiscoverableCandidate(candidate, {
+            includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+            accounts: db.accounts,
+          })
         ) {
           return NextResponse.json(
             { ok: false, error: "Forbidden: candidate is not eligible/consented for recruitment." },
             { status: 403 }
           );
         }
-        nextDb = PhoenixRepository.scheduleInterview(db, op);
+        const job = db.jobs.find((j) => j.id === op.jobId);
+        if (!job) {
+          return NextResponse.json({ ok: false, error: "Job posting not found." }, { status: 404 });
+        }
+        if (!canRecruiterAccessJob(actor, job, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot schedule interviews for another company's role." },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.scheduleInterview(db, {
+          ...op,
+          companyName: job.companyName,
+          jobTitle: job.title,
+        });
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
           actorRole: actor.role,
@@ -777,7 +866,35 @@ export async function POST(req: NextRequest) {
       case "update_interview": {
         const roleErr = requireRole(actor, ["recruiter", "admin"]);
         if (roleErr) return roleErr;
+        const interview = db.interviews.find((i) => i.id === op.interviewId);
+        if (!interview) {
+          return NextResponse.json({ ok: false, error: "Interview not found." }, { status: 404 });
+        }
+        const interviewJob = db.jobs.find((j) => j.id === interview.jobId);
+        if (interviewJob && !canRecruiterAccessJob(actor, interviewJob, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify another company's interview." },
+            { status: 403 }
+          );
+        }
+        if (!interviewJob && actor.role === "recruiter") {
+          const actorCompany = resolveRecruiterCompanyName(actor, db);
+          if (interview.companyName.trim().toLowerCase() !== actorCompany.trim().toLowerCase()) {
+            return NextResponse.json(
+              { ok: false, error: "Forbidden: cannot modify another company's interview." },
+              { status: 403 }
+            );
+          }
+        }
         nextDb = PhoenixRepository.updateInterviewStatus(db, op.interviewId, op.status, op.notes);
+        nextDb = appendAuditLog(nextDb, {
+          actorUserId: actor.accountId,
+          actorRole: actor.role,
+          action: "INTERVIEW_UPDATED",
+          targetType: "interview",
+          targetId: op.interviewId,
+          metadata: { status: op.status },
+        });
         break;
       }
 
@@ -801,6 +918,26 @@ export async function POST(req: NextRequest) {
       case "complete_meeting": {
         const roleErr = requireRole(actor, ["counsellor", "admin"]);
         if (roleErr) return roleErr;
+        const meeting = db.guidanceMeetings.find((m) => m.id === op.meetingId);
+        if (!meeting) {
+          return NextResponse.json({ ok: false, error: "Guidance meeting not found." }, { status: 404 });
+        }
+        const student = db.students.find((s) => s.id === meeting.studentId);
+        if (!student || !canAccessStudentRecord(actor, student, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot complete meeting outside your scope." },
+            { status: 403 }
+          );
+        }
+        if (
+          actor.role === "counsellor" &&
+          meeting.counsellorId !== actor.linkedProfileId
+        ) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: not authorized to update another counsellor's meeting." },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.completeGuidanceMeeting(db, op.meetingId, op.summaryNotes);
         break;
       }
@@ -827,6 +964,11 @@ export async function POST(req: NextRequest) {
       case "add_student_record": {
         const roleErr = requireRole(actor, ["admin"]);
         if (roleErr) return roleErr;
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+        const authoritativeInstitution =
+          !actor.isDemo && actorAccount?.institution?.trim()
+            ? actorAccount.institution.trim()
+            : op.student.institution;
         const isAdultStage =
           op.student.stageId === "stage_4_graduation" ||
           op.student.stageId === "stage_5_career_prep" ||
@@ -834,6 +976,7 @@ export async function POST(req: NextRequest) {
         const verifiedAdult = isAdultStage && op.student.age >= 18;
         const safeStudent: Omit<StudentProfile, "id"> = {
           ...op.student,
+          institution: authoritativeInstitution,
           stageId: op.student.stageId as AcademicStageId,
           interests: op.student.interests.map((i) => ({
             ...i,
@@ -975,69 +1118,89 @@ export async function POST(req: NextRequest) {
 
       case "mark_notif_read": {
         const target = db.notifications.find((n) => n.id === op.notifId);
-        if (
-          target &&
-          (target.recipientRole === actor.role ||
-            target.recipientRole === "all" ||
-            actor.role === "admin")
-        ) {
-          nextDb = PhoenixRepository.markNotificationRead(db, op.notifId);
+        if (!target) {
+          return NextResponse.json({ ok: false, error: "Notification not found." }, { status: 404 });
         }
+        if (!canAccessNotification(actor, target)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify another user's notification." },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.markNotificationRead(db, op.notifId);
         break;
       }
 
       case "dismiss_notif": {
         const target = db.notifications.find((n) => n.id === op.notifId);
-        if (
-          target &&
-          (target.recipientRole === actor.role ||
-            target.recipientRole === "all" ||
-            actor.role === "admin")
-        ) {
-          nextDb = PhoenixRepository.dismissNotification(db, op.notifId);
+        if (!target) {
+          return NextResponse.json({ ok: false, error: "Notification not found." }, { status: 404 });
         }
+        if (!canAccessNotification(actor, target)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot dismiss another user's notification." },
+            { status: 403 }
+          );
+        }
+        nextDb = PhoenixRepository.dismissNotification(db, op.notifId);
         break;
       }
 
       case "mark_all_notifs_read": {
-        nextDb = PhoenixRepository.markAllNotificationsRead(db, actor.role);
+        nextDb = PhoenixRepository.markAllNotificationsRead(
+          db,
+          actor.role,
+          actor.linkedProfileId,
+          Boolean(actor.isDemo)
+        );
         break;
       }
 
       case "reset": {
         const roleErr = requireRole(actor, ["admin"]);
         if (roleErr) return roleErr;
-        if (
-          process.env.NODE_ENV === "production" &&
-          process.env.ALLOW_DEMO_RESET !== "true"
-        ) {
+        if (process.env.NODE_ENV === "production") {
           return NextResponse.json(
             {
               ok: false,
-              error: "Demo data reset is disabled in production unless ALLOW_DEMO_RESET=true.",
+              error: "Database reset operations are permanently disabled in production.",
             },
             { status: 403 }
           );
         }
-        nextDb = PhoenixRepository.resetDemoData();
+        nextDb = resetDemoRecordsPreservingCustomerData(db);
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
           actorRole: actor.role,
           action: "ADMIN_RESET_DEMO_DATA",
           targetType: "database",
-          targetId: "main",
+          targetId: "demo_records",
         });
         break;
       }
     }
 
-    const saved = await writeServerDb(nextDb);
+    const saved = await writeServerDb(nextDb, {
+      expectedRevision: db.revision,
+      strictAudit: true,
+    });
     return NextResponse.json({
       ok: true,
       revision: saved.revision,
       db: scopeDatabaseForActor(saved, actor),
     });
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Another update occurred at the same time. Please refresh and submit again.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof DatabaseConfigurationError ||
       err instanceof DatabasePersistenceError

@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Check, Copy, Database, KeyRound, ShieldAlert } from "lucide-react";
+import { Database, KeyRound, ShieldAlert } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
 import { DataManagementPanel, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
@@ -17,8 +17,7 @@ export default function AdminSettingsPage() {
   } | null>(null);
   const [selectedAccountId, setSelectedAccountId] = useState("");
   const [issuingReset, setIssuingReset] = useState(false);
-  const [issuedResetUrl, setIssuedResetUrl] = useState<string | null>(null);
-  const [copiedReset, setCopiedReset] = useState(false);
+  const [issuedResetNotice, setIssuedResetNotice] = useState<string | null>(null);
 
   const nonDemoAccounts = db.accounts.filter((a) => !a.isDemo && a.isActive !== false);
   const openResetRequests = (db.passwordResets ?? []).filter(
@@ -28,8 +27,7 @@ export default function AdminSettingsPage() {
   const handleIssueResetLink = async (accountId: string) => {
     if (!accountId) return;
     setIssuingReset(true);
-    setIssuedResetUrl(null);
-    setCopiedReset(false);
+    setIssuedResetNotice(null);
     try {
       const res = await fetch("/api/auth/admin-reset-link", {
         method: "POST",
@@ -39,32 +37,30 @@ export default function AdminSettingsPage() {
       const data = (await res.json()) as {
         ok?: boolean;
         error?: string;
-        resetPath?: string;
+        message?: string;
         accountEmail?: string;
       };
-      if (!res.ok || !data.ok || !data.resetPath) {
+      if (!res.ok || !data.ok) {
         addToast({
-          title: "Could not issue reset link",
+          title: "Could not send reset email",
           description: data.error ?? "Request failed.",
           variant: "error",
         });
         return;
       }
-      const fullUrl =
-        typeof window !== "undefined"
-          ? `${window.location.origin}${data.resetPath}`
-          : data.resetPath;
-      setIssuedResetUrl(fullUrl);
+      setIssuedResetNotice(
+        data.message ?? `Reset email dispatched to ${data.accountEmail ?? "selected account"}.`
+      );
       await refreshFromServer();
       addToast({
-        title: "One-time reset link generated",
-        description: `Valid for 15 minutes for ${data.accountEmail ?? "selected account"}.`,
+        title: "Reset email dispatched",
+        description: `Sent a 15-minute reset link directly to ${data.accountEmail ?? "user's email"}.`,
         variant: "success",
       });
     } catch {
       addToast({
         title: "Network error",
-        description: "Unable to generate reset link.",
+        description: "Unable to dispatch reset link.",
         variant: "error",
       });
     } finally {
@@ -180,31 +176,13 @@ export default function AdminSettingsPage() {
             onClick={() => handleIssueResetLink(selectedAccountId)}
             className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white disabled:opacity-50"
           >
-            {issuingReset ? "Generating..." : "Generate 15-Min Reset Link"}
+            {issuingReset ? "Sending..." : "Send 15-Min Reset Email"}
           </button>
         </div>
 
-        {issuedResetUrl && (
-          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 space-y-2 text-xs">
-            <p className="font-bold text-emerald-900">
-              One-Time Reset Link (share securely with the account owner; expires in 15 minutes):
-            </p>
-            <div className="flex flex-wrap items-center gap-2">
-              <code className="flex-1 min-w-[220px] break-all rounded-lg bg-white px-2.5 py-1.5 text-[11px] text-navy border border-emerald-200">
-                {issuedResetUrl}
-              </code>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(issuedResetUrl);
-                  setCopiedReset(true);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg bg-emerald-700 px-3 py-1.5 font-bold text-white hover:bg-emerald-800"
-              >
-                {copiedReset ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                {copiedReset ? "Copied" : "Copy Link"}
-              </button>
-            </div>
+        {issuedResetNotice && (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-900">
+            {issuedResetNotice}
           </div>
         )}
       </HoverLiftCard>

@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { CheckCircle2, Circle, Compass, Layers, Sparkles } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { ACADEMIC_STAGES, STREAM_EXPLORATION_GUIDES } from "@/data/seedCatalog";
 import { usePhoenix } from "@/context/PhoenixContext";
 import { getActiveStudent } from "@/lib/studentHelpers";
@@ -14,6 +14,19 @@ import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimit
 export default function StudentJourneyPage() {
   const { db } = usePhoenix();
   const student = getActiveStudent(db);
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Compass className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your learning journey roadmap will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const currentIdx = ACADEMIC_STAGES.findIndex((s) => s.id === student.stageId);
   const streamEvidence = computeStreamEvidence(student, db.studentProjects);
 

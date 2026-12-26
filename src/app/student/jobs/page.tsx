@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Briefcase, Calendar, CheckCircle2, Lock, Send, ShieldCheck } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { ApplicationStatusBadge, PageHeader } from "@/components/ui/PhoenixUI";
+import { ApplicationStatusBadge, EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import {
@@ -37,6 +37,18 @@ export default function StudentJobsPage() {
       variant: "info",
     });
   };
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Briefcase className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Job discovery and consent controls will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const isJobDiscoveryAllowed = canAccessJobDiscovery(student);
   const myApps = db.applications.filter((a) => a.candidateId === student.id);

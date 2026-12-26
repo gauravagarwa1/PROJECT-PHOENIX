@@ -4,7 +4,7 @@ import React, { useMemo, useState } from "react";
 import Link from "next/link";
 import { ArrowRight, Briefcase, CheckCircle2, Search, Target } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedProgressBar, HoverLiftCard, ModalShell } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
@@ -36,9 +36,21 @@ export default function StudentCareersPage() {
   const [selectedCareer, setSelectedCareer] = useState<CareerPathway | null>(null);
 
   const recommendations = useMemo(
-    () => computeCareerRecommendations(student, db.careers),
+    () => (student ? computeCareerRecommendations(student, db.careers) : []),
     [student, db.careers]
   );
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Briefcase className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Career recommendations will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const filtered = recommendations.filter((r) => {
     if (category !== "All" && r.career.category !== category) return false;

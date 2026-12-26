@@ -8,11 +8,14 @@ import {
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
+  isSessionRevokedInDb,
   readServerDb,
 } from "./serverDb";
 import { getEligibleRecruiterCandidates } from "@/services/recommendationService";
 import {
   AuditLogRecord,
+  JobPosting,
+  NotificationItem,
   PhoenixDatabase,
   StudentProfile,
   UserRole,
@@ -63,7 +66,7 @@ export async function requireAuthenticatedActor(
     }
 
     const db = await readServerDb();
-    if (isSessionRevoked(db, payload.jti)) {
+    if (isSessionRevoked(db, payload.jti) || (await isSessionRevokedInDb(payload.jti))) {
       return {
         ok: false,
         response: NextResponse.json(
@@ -79,6 +82,19 @@ export async function requireAuthenticatedActor(
         ok: false,
         response: NextResponse.json(
           { ok: false, error: "Account not found or deactivated." },
+          { status: 401 }
+        ),
+      };
+    }
+
+    if ((payload.gen ?? 0) !== (account.sessionGeneration ?? 0)) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            ok: false,
+            error: "Session invalidated after a password update. Please sign in again.",
+          },
           { status: 401 }
         ),
       };
@@ -122,6 +138,77 @@ export async function requireAuthenticatedActor(
   }
 }
 
+export function isSameInstitution(
+  instA?: string | null,
+  instB?: string | null
+): boolean {
+  const a = instA?.trim().toLowerCase() ?? "";
+  const b = instB?.trim().toLowerCase() ?? "";
+  return Boolean(a && b && a === b);
+}
+
+export function resolveRecruiterCompanyName(
+  actor: SignedSessionPayload,
+  db: PhoenixDatabase
+): string {
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  const inst = actorAccount?.institution?.trim();
+  if (inst) return inst;
+  const fromTitle = actorAccount?.title?.split("·").pop()?.trim();
+  return fromTitle || actor.name;
+}
+
+export function canRecruiterAccessJob(
+  actor: SignedSessionPayload,
+  job: JobPosting,
+  db: PhoenixDatabase
+): boolean {
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  const isDemoActor = Boolean(
+    actor.isDemo ||
+      actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+      actorAccount?.isDemo
+  );
+
+  if (actor.role === "admin") {
+    if (isDemoActor) return true;
+    return !SEED_DEMO_JOB_IDS.has(job.id) && (
+      !job.createdByAccountId ||
+      db.accounts.some(
+        (a) =>
+          a.id === job.createdByAccountId &&
+          isSameInstitution(a.institution, actorAccount?.institution)
+      )
+    );
+  }
+
+  if (actor.role !== "recruiter") return false;
+
+  if (isDemoActor) {
+    return SEED_DEMO_JOB_IDS.has(job.id) || job.recruiterProfileId === actor.linkedProfileId;
+  }
+
+  if (SEED_DEMO_JOB_IDS.has(job.id)) return false;
+  if (job.recruiterProfileId) {
+    return job.recruiterProfileId === actor.linkedProfileId;
+  }
+  const actorCompany = resolveRecruiterCompanyName(actor, db);
+  return isSameInstitution(job.companyName, actorCompany);
+}
+
+export function canAccessNotification(
+  actor: SignedSessionPayload,
+  notif: NotificationItem
+): boolean {
+  const roleMatches =
+    notif.recipientRole === actor.role || notif.recipientRole === "all";
+  if (!roleMatches) return false;
+  if (notif.recipientProfileId) {
+    return notif.recipientProfileId === actor.linkedProfileId;
+  }
+  return Boolean(actor.isDemo);
+}
+
 export function requireRole(
   actor: SignedSessionPayload,
   allowedRoles: UserRole[]
@@ -136,6 +223,85 @@ export function requireRole(
     );
   }
   return null;
+}
+
+const ADULT_STAGE_IDS = new Set([
+  "stage_4_graduation",
+  "stage_5_career_prep",
+  "stage_6_employment",
+]);
+
+/**
+ * Computes whole-year age at a reference UTC date from an ISO YYYY-MM-DD DOB.
+ * Returns null if missing or invalid.
+ */
+export function computeAgeFromDob(dob?: string, now: Date = new Date()): number | null {
+  if (!dob || typeof dob !== "string") return null;
+  const match = dob.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const birth = new Date(Date.UTC(year, month - 1, day));
+  if (
+    birth.getUTCFullYear() !== year ||
+    birth.getUTCMonth() !== month - 1 ||
+    birth.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  const nowYear = now.getUTCFullYear();
+  const nowMonth = now.getUTCMonth() + 1;
+  const nowDay = now.getUTCDate();
+  let age = nowYear - year;
+  if (nowMonth < month || (nowMonth === month && nowDay < day)) {
+    age -= 1;
+  }
+  return age;
+}
+
+/**
+ * Server-enforced live adult eligibility check using current date when DOB is present,
+ * rejecting unverified DOBs (`dobVerified === false`) and school-age stages.
+ */
+export function isAdultStudentEligible(
+  student: StudentProfile,
+  now: Date = new Date()
+): boolean {
+  if (!ADULT_STAGE_IDS.has(student.stageId)) return false;
+  if (student.isAdultEligibleForRecruitment !== true) return false;
+  if (student.dobVerified === false) return false;
+
+  if (student.dateOfBirth !== undefined) {
+    const liveAge = computeAgeFromDob(student.dateOfBirth, now);
+    return liveAge !== null && liveAge >= 18;
+  }
+
+  return student.age >= 18;
+}
+
+export function isDiscoverableCandidate(
+  student: StudentProfile,
+  options?: { includeDemo?: boolean; now?: Date; accounts?: PhoenixDatabase["accounts"] }
+): boolean {
+  const includeDemo = options?.includeDemo ?? false;
+  if (!includeDemo) {
+    if (student.isDemo === true) {
+      return false;
+    }
+    if (
+      options?.accounts?.some(
+        (a) => a.linkedProfileId === student.id && Boolean(a.isDemo)
+      )
+    ) {
+      return false;
+    }
+  }
+  return (
+    isAdultStudentEligible(student, options?.now) &&
+    student.consentToRecruiterDiscovery === true
+  );
 }
 
 export function canAccessStudentRecord(
@@ -161,28 +327,54 @@ export function canAccessStudentRecord(
       );
     case "counsellor":
       return student.counsellorId === actor.linkedProfileId;
-    case "admin":
-      return true;
+    case "admin": {
+      if (actor.isDemo) return true;
+      const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+      if (!actorAccount?.institution) return true;
+      return isSameInstitution(actorAccount.institution, student.institution);
+    }
     case "recruiter":
-      return (
-        student.age >= 18 &&
-        (student.stageId === "stage_4_graduation" ||
-          student.stageId === "stage_5_career_prep" ||
-          student.stageId === "stage_6_employment") &&
-        student.isAdultEligibleForRecruitment === true &&
-        student.consentToRecruiterDiscovery === true
-      );
+      return isDiscoverableCandidate(student, {
+        includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+        accounts: db.accounts,
+      });
   }
 }
 
 function stripPrivateStudentFields(
   student: StudentProfile,
-  allowCounsellorNotes: boolean
+  roleOrCounsellor: boolean | SignedSessionPayload["role"]
 ): StudentProfile {
-  if (allowCounsellorNotes) return student;
-  const { privateCounsellorNotes: _omit, ...safe } = student;
+  const allowCounsellorNotes =
+    roleOrCounsellor === true || roleOrCounsellor === "counsellor";
+  const isRecruiter = roleOrCounsellor === "recruiter";
+
+  const { privateCounsellorNotes: _omit, ...withoutNotes } = student;
   void _omit;
-  return safe;
+
+  if (isRecruiter) {
+    const {
+      guidanceReason: _gr,
+      parentId: _pid,
+      rollNumber: _rn,
+      email: _em,
+      dateOfBirth: _dob,
+      dobVerified: _dobVer,
+      ...recruiterSafe
+    } = withoutNotes;
+    void _gr;
+    void _pid;
+    void _rn;
+    void _em;
+    void _dob;
+    void _dobVer;
+    return {
+      ...recruiterSafe,
+      email: "",
+    };
+  }
+
+  return allowCounsellorNotes ? student : withoutNotes;
 }
 
 const SEED_DEMO_PROFILE_IDS = new Set([
@@ -266,9 +458,11 @@ export function scopeDatabaseForActor(
 
   let visibleStudents: StudentProfile[] = [];
   if (actor.role === "recruiter") {
-    visibleStudents = getEligibleRecruiterCandidates(db.students)
-      .filter((s) => isDemoActor || !demoProfileIds.has(s.id))
-      .map((s) => stripPrivateStudentFields(s, false));
+    visibleStudents = getEligibleRecruiterCandidates(db.students, {
+      includeDemo: isDemoActor,
+    })
+      .filter((s) => isDemoActor || (!demoProfileIds.has(s.id) && !s.isDemo))
+      .map((s) => stripPrivateStudentFields(s, "recruiter"));
   } else {
     visibleStudents = db.students
       .filter((s) => {
@@ -312,16 +506,21 @@ export function scopeDatabaseForActor(
   const visibleJobs = isDemoActor
     ? db.jobs
     : actor.role === "recruiter"
-      ? db.jobs.filter(
-          (j) =>
-            !SEED_DEMO_JOB_IDS.has(j.id) &&
-            (!actorInstitution ||
-              j.companyName.trim().toLowerCase() === actorInstitution ||
-              actorAccount?.title.toLowerCase().includes(j.companyName.trim().toLowerCase()))
-        )
-      : actor.role === "student" || actor.role === "admin"
+      ? db.jobs.filter((j) => canRecruiterAccessJob(actor, j, db))
+      : actor.role === "student"
         ? db.jobs.filter((j) => !SEED_DEMO_JOB_IDS.has(j.id))
-        : [];
+        : actor.role === "admin"
+          ? db.jobs.filter(
+              (j) =>
+                !SEED_DEMO_JOB_IDS.has(j.id) &&
+                Boolean(j.createdByAccountId) &&
+                db.accounts.some(
+                  (a) =>
+                    a.id === j.createdByAccountId &&
+                    isSameInstitution(a.institution, actorInstitution)
+                )
+            )
+          : [];
 
   const visibleJobIds = new Set(visibleJobs.map((j) => j.id));
 
@@ -338,26 +537,56 @@ export function scopeDatabaseForActor(
       : db.companies.filter((c) => !SEED_DEMO_COMPANY_IDS.has(c.id));
 
   const visibleApplications =
-    actor.role === "recruiter" || actor.role === "admin"
-      ? db.applications.filter(
-          (a) =>
-            visibleStudentIds.has(a.candidateId) &&
-            (isDemoActor || visibleJobIds.has(a.jobId))
-        )
-      : actor.role === "student"
-        ? db.applications.filter((a) => a.candidateId === actor.linkedProfileId)
-        : [];
+    actor.role === "recruiter"
+      ? db.applications
+          .filter((a) => isDemoActor || visibleJobIds.has(a.jobId))
+          .map((a) =>
+            visibleStudentIds.has(a.candidateId)
+              ? a
+              : {
+                  ...a,
+                  candidateId: `redacted-${a.id}`,
+                  status: "Consent Withdrawn" as const,
+                  matchScore: 0,
+                  coverNote:
+                    "Candidate profile and application details redacted following consent withdrawal.",
+                  recruiterNotes: undefined,
+                }
+          )
+      : actor.role === "admin"
+        ? db.applications.filter(
+            (a) =>
+              visibleStudentIds.has(a.candidateId) &&
+              (isDemoActor || visibleJobIds.has(a.jobId))
+          )
+        : actor.role === "student"
+          ? db.applications.filter((a) => a.candidateId === actor.linkedProfileId)
+          : [];
 
   const visibleInterviews =
-    actor.role === "recruiter" || actor.role === "admin"
-      ? db.interviews.filter(
-          (i) =>
-            visibleStudentIds.has(i.candidateId) &&
-            (isDemoActor || visibleJobIds.has(i.jobId))
-        )
-      : actor.role === "student"
-        ? db.interviews.filter((i) => i.candidateId === actor.linkedProfileId)
-        : [];
+    actor.role === "recruiter"
+      ? db.interviews
+          .filter((i) => isDemoActor || visibleJobIds.has(i.jobId))
+          .map((i) =>
+            visibleStudentIds.has(i.candidateId)
+              ? i
+              : {
+                  ...i,
+                  candidateId: `redacted-${i.id}`,
+                  status: "Consent Withdrawn" as const,
+                  interviewer: "Redacted",
+                  notes: "Candidate details redacted — Consent Withdrawn.",
+                }
+          )
+      : actor.role === "admin"
+        ? db.interviews.filter(
+            (i) =>
+              visibleStudentIds.has(i.candidateId) &&
+              (isDemoActor || visibleJobIds.has(i.jobId))
+          )
+        : actor.role === "student"
+          ? db.interviews.filter((i) => i.candidateId === actor.linkedProfileId)
+          : [];
 
   const visibleParents =
     actor.role === "parent"
@@ -474,6 +703,22 @@ export function scopeDatabaseForActor(
               return safe;
             })
         : [],
+    guardianInvites:
+      actor.role === "admin"
+        ? (db.guardianInvites ?? [])
+            .filter((g) => isDemoActor || visibleStudentIds.has(g.studentId))
+            .map(({ codeHash: _omit, ...safe }) => {
+              void _omit;
+              return safe;
+            })
+        : actor.role === "student"
+          ? (db.guardianInvites ?? [])
+              .filter((g) => g.studentId === actor.linkedProfileId)
+              .map(({ codeHash: _omit, ...safe }) => {
+                void _omit;
+                return safe;
+              })
+          : [],
     parentTeacherMessages:
       actor.role === "admin"
         ? (db.parentTeacherMessages ?? []).filter(

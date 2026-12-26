@@ -7,7 +7,7 @@ import {
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
-  writeServerDb,
+  mutateServerDbWithConcurrency,
 } from "@/lib/serverDb";
 import { getEligibleRecruiterCandidates } from "@/services/recommendationService";
 
@@ -17,38 +17,67 @@ export async function GET(req: NextRequest) {
   const auth = await requireAuthenticatedActor(req);
   if (!auth.ok) return auth.response;
 
-  const { actor, db } = auth.ctx;
+  const { actor } = auth.ctx;
   const roleErr = requireRole(actor, ["recruiter", "admin"]);
   if (roleErr) return roleErr;
 
-  // Server-enforced privacy guardrail: never expose school-age minors or non-consenting adults
-  const eligible = getEligibleRecruiterCandidates(db.students).map(
-    ({
-      privateCounsellorNotes: _omitted,
-      email: _email,
-      rollNumber: _rollNumber,
-      parentId: _parent,
-      guidanceReason: _guidance,
-      ...safeProfile
-    }) => {
-      void _omitted;
-      void _email;
-      void _rollNumber;
-      void _parent;
-      void _guidance;
-      return safeProfile;
-    }
+  const isDemoActor = Boolean(
+    actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")
   );
 
+  const mapSafeCandidates = (students: ReturnType<typeof getEligibleRecruiterCandidates>) =>
+    students.map(
+      ({
+        privateCounsellorNotes: _omitted,
+        email: _email,
+        rollNumber: _rollNumber,
+        parentId: _parent,
+        guidanceReason: _guidance,
+        dateOfBirth: _dob,
+        dobVerified: _dobVer,
+        ...safeProfile
+      }) => {
+        void _omitted;
+        void _email;
+        void _rollNumber;
+        void _parent;
+        void _guidance;
+        void _dob;
+        void _dobVer;
+        return safeProfile;
+      }
+    );
+
   try {
-    const audited = appendAuditLog(db, {
-      actorUserId: actor.accountId,
-      actorRole: actor.role,
-      action: "RECRUITER_CANDIDATE_DISCOVERY",
-      targetType: "candidate_pool",
-      metadata: { returnedCount: eligible.length },
+    const tx = await mutateServerDbWithConcurrency((freshDb) => {
+      // Server-enforced privacy guardrail: never expose minors, unverified DOBs,
+      // demo accounts (to non-demo recruiters), DOB, or private fields.
+      const eligible = mapSafeCandidates(
+        getEligibleRecruiterCandidates(freshDb.students, {
+          includeDemo: isDemoActor,
+        }).filter(
+          (s) =>
+            isDemoActor ||
+            !freshDb.accounts.some((a) => a.linkedProfileId === s.id && Boolean(a.isDemo))
+        )
+      );
+
+      const audited = appendAuditLog(freshDb, {
+        actorUserId: actor.accountId,
+        actorRole: actor.role,
+        action: "RECRUITER_CANDIDATE_DISCOVERY",
+        targetType: "candidate_pool",
+        metadata: { returnedCount: eligible.length },
+      });
+
+      return { nextDb: audited, result: eligible };
     });
-    await writeServerDb(audited);
+
+    return NextResponse.json({
+      ok: true,
+      eligibleConsentedAdultsCount: tx.result.length,
+      candidates: tx.result,
+    });
   } catch (err) {
     if (
       err instanceof DatabaseConfigurationError ||
@@ -61,10 +90,4 @@ export async function GET(req: NextRequest) {
       { status: 500 }
     );
   }
-
-  return NextResponse.json({
-    ok: true,
-    eligibleConsentedAdultsCount: eligible.length,
-    candidates: eligible,
-  });
 }

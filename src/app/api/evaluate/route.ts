@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { isSafeHttpUrl } from "@/lib/auth";
 import {
   appendAuditLog,
   canAccessStudentRecord,
@@ -9,7 +10,7 @@ import {
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
-  writeServerDb,
+  mutateServerDbWithConcurrency,
 } from "@/lib/serverDb";
 import { runAIEvaluationServer } from "@/services/aiEvaluationService";
 import { StudentProjectProgress } from "@/types/phoenix";
@@ -62,6 +63,13 @@ export async function POST(req: NextRequest) {
     }
 
     const { projectId, progress } = parsed.data;
+    const rawDeliverableUrl = progress.submission?.deliverableUrl?.trim() ?? "";
+    if (rawDeliverableUrl && !isSafeHttpUrl(rawDeliverableUrl)) {
+      return NextResponse.json(
+        { ok: false, error: "Deliverable URL must use http:// or https://." },
+        { status: 400 }
+      );
+    }
     const student = db.students.find((s) => s.id === progress.studentId);
     if (!student || !canAccessStudentRecord(actor, student, db)) {
       return NextResponse.json(
@@ -81,19 +89,21 @@ export async function POST(req: NextRequest) {
       db.projects
     );
 
-    const audited = appendAuditLog(db, {
-      actorUserId: actor.accountId,
-      actorRole: actor.role,
-      action: "AI_EVALUATION_GENERATED",
-      targetType: "submission",
-      targetId: report.submissionId,
-      metadata: {
-        engineMode: report.engineMode,
-        provider: report.provider ?? "deterministic-fallback",
-        version: report.evaluationVersion ?? 1,
-      },
-    });
-    await writeServerDb(audited);
+    await mutateServerDbWithConcurrency((freshDb) => ({
+      nextDb: appendAuditLog(freshDb, {
+        actorUserId: actor.accountId,
+        actorRole: actor.role,
+        action: "AI_EVALUATION_GENERATED",
+        targetType: "submission",
+        targetId: report.submissionId,
+        metadata: {
+          engineMode: report.engineMode,
+          provider: report.provider ?? "deterministic-fallback",
+          version: report.evaluationVersion ?? 1,
+        },
+      }),
+      result: true,
+    }));
 
     return NextResponse.json({ ok: true, report });
   } catch (err) {

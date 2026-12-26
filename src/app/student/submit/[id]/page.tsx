@@ -41,9 +41,11 @@ export default function SubmitProjectPage() {
   const student = getActiveStudent(db);
 
   const project = db.projects.find((p) => p.id === params.id);
-  const existingProgress = db.studentProjects.find(
-    (sp) => sp.studentId === student.id && sp.projectId === params.id
-  );
+  const existingProgress = student
+    ? db.studentProjects.find(
+        (sp) => sp.studentId === student.id && sp.projectId === params.id
+      )
+    : undefined;
 
   const [evaluatingModal, setEvaluatingModal] = useState(false);
   const [evalStageIdx, setEvalStageIdx] = useState(0);
@@ -80,13 +82,13 @@ export default function SubmitProjectPage() {
     }
   }, [existingProgress, reset]);
 
-  if (!project) {
+  if (!student || !project) {
     return (
       <PortalShell role="student">
         <EmptyState
           icon={<AlertCircle className="h-6 w-6" />}
-          title="Project not found"
-          description="Unable to locate this project."
+          title={!student ? "Student profile loading" : "Project not found"}
+          description={!student ? "Submission workspace will appear once your profile finishes loading." : "Unable to locate this project."}
           action={
             <Link href="/student/projects" className="rounded-xl bg-phoenix-600 px-4 py-2 text-xs font-bold text-white">
               Browse Projects

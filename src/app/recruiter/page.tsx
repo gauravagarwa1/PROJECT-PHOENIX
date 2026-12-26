@@ -125,8 +125,19 @@ export default function RecruiterOverviewPage() {
               </p>
             ) : (
               db.applications.map((app) => {
-                const cand = eligibleCandidates.find((c) => c.id === app.candidateId);
                 const job = db.jobs.find((j) => j.id === app.jobId);
+                if (app.status === "Consent Withdrawn") {
+                  return (
+                    <div key={app.id} className="rounded-xl border border-slate-200 bg-slate-50 p-3.5 flex items-center justify-between gap-2">
+                      <div>
+                        <span className="text-sm font-bold text-slate-600">Candidate Redacted</span>
+                        <p className="text-xs text-slate-500">{job?.title}</p>
+                      </div>
+                      <ApplicationStatusBadge status={app.status} />
+                    </div>
+                  );
+                }
+                const cand = eligibleCandidates.find((c) => c.id === app.candidateId);
                 if (!cand) return null;
                 return (
                   <div key={app.id} className="rounded-xl border border-phoenix-100 bg-lavender-50 p-3.5 flex items-center justify-between gap-2">

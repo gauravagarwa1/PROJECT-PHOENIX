@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { BookOpen, CheckCircle2, FileText, MessageSquare, Mic, Sparkles } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { PageHeader } from "@/components/ui/PhoenixUI";
+import { EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { CareerGuidanceTabs } from "@/components/student/SectionTabs";
 import { AnimatedProgressBar, HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
@@ -50,21 +50,35 @@ export default function StudentRecommendationsPage() {
   const { db, updateCareerPrep } = usePhoenix();
   const student = getActiveStudent(db);
 
-  const prep = db.careerPrep.find((c) => c.studentId === student.id) ?? {
-    studentId: student.id,
+  const prep = (student
+    ? db.careerPrep.find((c) => c.studentId === student.id)
+    : undefined) ?? {
+    studentId: student?.id ?? "",
     completedAssessments: [],
     completedMockInterviews: 0,
     aptitudeScore: 76,
     communicationScore: 78,
     completedCourseIds: [],
-    resumeSummary: student.bio,
+    resumeSummary: student?.bio ?? "",
   };
 
   const [quizAnswers, setQuizAnswers] = useState<Record<number, number>>({});
   const [quizSubmitted, setQuizSubmitted] = useState(false);
   const [mockPromptIdx, setMockPromptIdx] = useState(0);
   const [mockAnswer, setMockAnswer] = useState("");
-  const [resumeText, setResumeText] = useState(prep.resumeSummary ?? student.bio);
+  const [resumeText, setResumeText] = useState(prep.resumeSummary ?? student?.bio ?? "");
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<BookOpen className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Career preparation recommendations will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const mockQuestions = [
     "Walk me through a practical project where your initial assumption was wrong—how did data change your design?",

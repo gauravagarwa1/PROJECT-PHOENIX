@@ -40,10 +40,25 @@ export function getAuthSecret(): string {
   return globalAuthStore.__phoenixDevSecret;
 }
 
+export function isDemoShowcaseServerEnabled(): boolean {
+  const serverFlag = process.env.PHOENIX_ENABLE_DEMO_SHOWCASE?.trim().toLowerCase();
+  if (serverFlag === "true") return true;
+  if (serverFlag === "false") return false;
+  // In production deployments without an explicit server-only opt-in, demo access is ALWAYS off.
+  if (process.env.NODE_ENV === "production") return false;
+  return process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH !== "false";
+}
+
 export function isDemoAuthEnabled(): boolean {
+  if (!isDemoShowcaseServerEnabled()) return false;
   if (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "true") return true;
   if (process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH === "false") return false;
   return process.env.NODE_ENV !== "production";
+}
+
+export function isDemoRoleSwitchingAllowed(callerIsDemoSession: boolean): boolean {
+  if (!isDemoShowcaseServerEnabled()) return false;
+  return isDemoAuthEnabled() || callerIsDemoSession;
 }
 
 export function validatePasswordStrength(password: string): {
@@ -89,6 +104,7 @@ export interface SignedSessionPayload {
   name: string;
   linkedProfileId: string;
   isDemo?: boolean;
+  gen?: number;
   iat: number;
   exp: number;
 }
@@ -100,6 +116,7 @@ export function signSessionToken(
   const nowSec = Math.floor(Date.now() / 1000);
   const fullPayload: SignedSessionPayload = {
     ...payload,
+    gen: payload.gen ?? 0,
     jti: crypto.randomUUID(),
     iat: nowSec,
     exp: nowSec + ttlSeconds,
@@ -151,4 +168,18 @@ export function generatePasswordResetToken(): {
 } {
   const rawToken = crypto.randomBytes(32).toString("hex");
   return { rawToken, tokenHash: hashPasswordResetToken(rawToken) };
+}
+
+/**
+ * Allows strictly `http:` or `https:` URLs to prevent `javascript:` / `data:` URI XSS.
+ */
+export function isSafeHttpUrl(rawUrl: string): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "http:" || parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
 }

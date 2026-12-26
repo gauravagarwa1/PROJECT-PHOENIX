@@ -8,6 +8,7 @@ import {
   DatabasePersistenceError,
   getPersistenceMode,
   readServerDb,
+  resetServerDb,
   writeServerDb,
 } from "@/lib/serverDb";
 import {
@@ -157,6 +158,25 @@ describe("Phase 1 Supabase Integration — Configuration & Failure Safety", () =
             });
           }
           return new Response(JSON.stringify(storedRow ? [storedRow] : []), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (method === "PATCH") {
+          const body = JSON.parse(String(init?.body ?? "{}")) as {
+            revision: number;
+            payload: unknown;
+          };
+          const revMatch = url.match(/revision=eq\.(\d+)/);
+          const expectedRev = revMatch ? Number(revMatch[1]) : null;
+          if (storedRow && (expectedRev === null || storedRow.revision === expectedRev)) {
+            storedRow = { id: "main", revision: body.revision, payload: body.payload };
+            return new Response(JSON.stringify([{ revision: body.revision }]), {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Response(JSON.stringify([]), {
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
@@ -577,9 +597,10 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(reusedAfterLogout.status).toBe(401);
   });
 
-  it("allows quickDemoRole switching only for active isDemo sessions, blocking non-demo users when disabled", async () => {
+  it("blocks demo role switching unless server-only PHOENIX_ENABLE_DEMO_SHOWCASE is explicitly true", async () => {
     (process.env as Record<string, string | undefined>).NODE_ENV = "production";
     process.env.NEXT_PUBLIC_ENABLE_DEMO_AUTH = "false";
+    delete process.env.PHOENIX_ENABLE_DEMO_SHOWCASE;
     delete process.env.SUPABASE_URL;
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -595,7 +616,26 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     );
     expect(unauthSwitch.status).toBe(403);
 
-    // Non-demo student session blocked from role switching (403)
+    // Real production deployment without server flag blocks even isDemo tokens (403)
+    const demoToken = signSessionToken({
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+      isDemo: true,
+    });
+    const prodBlockedSwitch = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        token: demoToken,
+        body: { quickDemoRole: "recruiter" },
+      })
+    );
+    expect(prodBlockedSwitch.status).toBe(403);
+
+    // When explicit server-only showcase flag IS enabled, non-demo sessions remain blocked (403)
+    process.env.PHOENIX_ENABLE_DEMO_SHOWCASE = "true";
     const nonDemoToken = signSessionToken({
       accountId: "acc-student",
       role: "student",
@@ -613,15 +653,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     );
     expect(nonDemoSwitch.status).toBe(403);
 
-    // Valid isDemo session can switch across demo showcase roles
-    const demoToken = signSessionToken({
-      accountId: "acc-student",
-      role: "student",
-      email: "student@phoenix.demo",
-      name: "Aarav Sharma",
-      linkedProfileId: "stu-aarav",
-      isDemo: true,
-    });
+    // Active isDemo session can switch across demo showcase roles only when server showcase flag is enabled
     const demoSwitch = await loginPost(
       makeRequest("http://localhost/api/auth/login", {
         method: "POST",
@@ -642,7 +674,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     delete process.env.SUPABASE_SECRET_KEY;
     process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE = "true";
-    await writeServerDb(createSeedDatabase());
+    await resetServerDb();
 
     const stuRes = await registerPost(
       makeRequest("http://localhost/api/auth/register", {

@@ -25,13 +25,17 @@ export default function ProjectDetailPage() {
   const student = getActiveStudent(db);
 
   const project = db.projects.find((p) => p.id === params.id);
-  if (!project) {
+  if (!student || !project) {
     return (
       <PortalShell role="student">
         <EmptyState
           icon={<Target className="h-6 w-6" />}
-          title="Project not found"
-          description="The requested project ID does not exist in the current Phoenix library."
+          title={!student ? "Student profile loading" : "Project not found"}
+          description={
+            !student
+              ? "Project workspace will appear once your profile finishes loading."
+              : "The requested project ID does not exist in the current Phoenix library."
+          }
           action={
             <Link href="/student/projects" className="rounded-xl bg-phoenix-600 px-4 py-2 text-xs font-bold text-white">
               Back to Library

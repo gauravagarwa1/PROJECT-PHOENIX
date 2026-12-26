@@ -63,6 +63,18 @@ export default function TeacherSubmissionsPage() {
     }
   }, [active]);
 
+  if (!teacher) {
+    return (
+      <PortalShell role="teacher">
+        <EmptyState
+          icon={<Sparkles className="h-6 w-6" />}
+          title="Teacher profile loading"
+          description="Submissions awaiting review will appear once your faculty profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const handleDecision = (decision: "approved" | "returned") => {
     if (!active || !feedback.trim()) return;
     reviewSubmission({

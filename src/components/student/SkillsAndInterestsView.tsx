@@ -39,6 +39,18 @@ export function SkillsAndInterestsView({
     }
   }, []);
 
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<Award className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your verified skills and emerging interests will appear once your profile finishes loading."
+        />
+      </PortalShell>
+    );
+  }
+
   const radarData = student.skills.slice(0, 6).map((s) => ({
     subject: s.name.length > 16 ? `${s.name.slice(0, 14)}…` : s.name,
     level: s.level,

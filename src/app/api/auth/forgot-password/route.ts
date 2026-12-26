@@ -6,11 +6,17 @@ import {
   resolveRequestOrigin,
   sendPasswordResetEmail,
 } from "@/lib/passwordReset";
-import { checkLoginRateLimit, recordFailedLogin } from "@/lib/rateLimit";
+import {
+  checkAndRecordDistributedRateLimit,
+  extractClientIp,
+} from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
+  getPersistenceMode,
   readServerDb,
+  recordAuditLogDirect,
+  RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
 
@@ -41,15 +47,23 @@ export async function POST(req: NextRequest) {
     }
 
     const emailNorm = parsed.data.email.toLowerCase();
-    const ip =
-      req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
-      req.headers.get("x-real-ip") ||
-      "local";
+    const ip = extractClientIp(req);
 
-    const ipKey = `forgot:ip:${ip}`;
+    const ipKey =
+      ip === "untrusted-proxy"
+        ? `forgot:proxy:${emailNorm}`
+        : `forgot:ip:${ip}`;
     const emailKey = `forgot:email:${emailNorm}`;
-    const ipLimit = checkLoginRateLimit(ipKey);
-    const emailLimit = checkLoginRateLimit(emailKey);
+    const [ipLimit, emailLimit] = await Promise.all([
+      checkAndRecordDistributedRateLimit("forgot_password", ipKey, {
+        maxAttempts: 5,
+        consume: true,
+      }),
+      checkAndRecordDistributedRateLimit("forgot_password", emailKey, {
+        maxAttempts: 5,
+        consume: true,
+      }),
+    ]);
     if (!ipLimit.allowed || !emailLimit.allowed) {
       const retry = Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds);
       return NextResponse.json(
@@ -60,9 +74,6 @@ export async function POST(req: NextRequest) {
         { status: 429 }
       );
     }
-
-    recordFailedLogin(ipKey);
-    recordFailedLogin(emailKey);
 
     const db = await readServerDb();
     const account = db.accounts.find(
@@ -91,12 +102,22 @@ export async function POST(req: NextRequest) {
         targetType: "account",
         targetId: account.id,
       });
-      await writeServerDb(audited);
+      const latestAudit = audited.auditLogs?.[0];
+      if (getPersistenceMode() === "supabase-postgres" && latestAudit) {
+        const auditRes = await recordAuditLogDirect(latestAudit);
+        if (!auditRes.ok) {
+          throw new DatabasePersistenceError(
+            auditRes.error ?? "Failed to persist demo reset audit event."
+          );
+        }
+      } else {
+        await writeServerDb(audited, { expectedRevision: db.revision });
+      }
       return NextResponse.json({
         ok: true,
         deliveryMode: "admin_assisted",
         message:
-          "Shared demo sandbox credentials are fixed. Registered users can receive password reset links via email or Institution Administrator.",
+          "Shared demo sandbox credentials are fixed. Registered users can receive password reset links via email.",
       });
     }
 
@@ -139,21 +160,18 @@ export async function POST(req: NextRequest) {
       };
     }
 
-    await writeServerDb(nextDb);
+    await writeServerDb(nextDb, { expectedRevision: db.revision });
 
     if (emailProviderConfigured) {
-      const emailRes = await sendPasswordResetEmail(
-        account.email,
-        account.name,
-        resetUrl
-      );
-      if (!emailRes.sent && !isProd) {
-        return NextResponse.json({
-          ok: true,
-          deliveryMode: "dev_local",
-          devResetPath: resetPath,
-          message: "Email dispatch failed in local mode; use the local reset link below.",
-        });
+      const emailRes = await sendPasswordResetEmail(account.email, account.name, resetUrl);
+      if (!emailRes.sent) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error: emailRes.error ?? "Failed to dispatch password reset email.",
+          },
+          { status: 502 }
+        );
       }
       return NextResponse.json({
         ok: true,
@@ -162,22 +180,23 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    if (!isProd) {
-      return NextResponse.json({
-        ok: true,
-        deliveryMode: "dev_local",
-        devResetPath: resetPath,
-        message: "Local development reset link generated (valid for 15 minutes).",
-      });
-    }
-
     return NextResponse.json({
       ok: true,
       deliveryMode: "admin_assisted",
       message:
-        "Password reset request recorded. Ask your Institution Administrator to generate your 15-minute reset link in Admin Settings (automated email delivery is not configured yet).",
+        "Password reset request recorded. Automated email delivery (RESEND_API_KEY) is not configured yet; ask your Institution Administrator to enable email dispatch.",
     });
   } catch (err) {
+    if (err instanceof RevisionConflictError) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: "Concurrent password reset conflict. Please try again.",
+          code: "REVISION_CONFLICT",
+        },
+        { status: 409 }
+      );
+    }
     if (
       err instanceof DatabaseConfigurationError ||
       err instanceof DatabasePersistenceError

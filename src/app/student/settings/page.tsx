@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import { PortalShell } from "@/components/layout/PortalShell";
-import { DataManagementPanel, PageHeader } from "@/components/ui/PhoenixUI";
+import { DataManagementPanel, EmptyState, PageHeader } from "@/components/ui/PhoenixUI";
 import { HoverLiftCard } from "@/components/ui/MotionPrimitives";
 import { usePhoenix } from "@/context/PhoenixContext";
 import {
@@ -59,18 +59,18 @@ export default function StudentSettingsPage() {
   const [isEditing, setIsEditing] = useState(false);
 
   // Editable Profile Form State
-  const [name, setName] = useState(student.name);
-  const [institution, setInstitution] = useState(student.institution);
-  const [classOrYear, setClassOrYear] = useState(student.classOrYear);
-  const [rollNumber, setRollNumber] = useState(student.rollNumber ?? "");
-  const [section, setSection] = useState(student.section ?? "");
-  const [stream, setStream] = useState<StreamType>(student.stream ?? "Undecided");
-  const [degree, setDegree] = useState(student.degree ?? "");
-  const [specialization, setSpecialization] = useState(student.specialization ?? "");
-  const [location, setLocation] = useState(student.location);
-  const [resumeHeadline, setResumeHeadline] = useState(student.resumeHeadline ?? "");
-  const [targetCareerId, setTargetCareerId] = useState(student.targetCareerId ?? "");
-  const [bio, setBio] = useState(student.bio);
+  const [name, setName] = useState(student?.name ?? "");
+  const [institution, setInstitution] = useState(student?.institution ?? "");
+  const [classOrYear, setClassOrYear] = useState(student?.classOrYear ?? "");
+  const [rollNumber, setRollNumber] = useState(student?.rollNumber ?? "");
+  const [section, setSection] = useState(student?.section ?? "");
+  const [stream, setStream] = useState<StreamType>(student?.stream ?? "Undecided");
+  const [degree, setDegree] = useState(student?.degree ?? "");
+  const [specialization, setSpecialization] = useState(student?.specialization ?? "");
+  const [location, setLocation] = useState(student?.location ?? "");
+  const [resumeHeadline, setResumeHeadline] = useState(student?.resumeHeadline ?? "");
+  const [targetCareerId, setTargetCareerId] = useState(student?.targetCareerId ?? "");
+  const [bio, setBio] = useState(student?.bio ?? "");
 
   // Change Password State (for personal non-demo accounts)
   const [currentPassword, setCurrentPassword] = useState("");
@@ -81,6 +81,49 @@ export default function StudentSettingsPage() {
     message: string;
   } | null>(null);
   const [savingPassword, setSavingPassword] = useState(false);
+
+  // Guardian Invite State
+  const [guardianInviteCode, setGuardianInviteCode] = useState<string | null>(null);
+  const [issuingGuardianInvite, setIssuingGuardianInvite] = useState(false);
+
+  const handleIssueGuardianInvite = async () => {
+    if (!student) return;
+    setIssuingGuardianInvite(true);
+    try {
+      const res = await fetch("/api/auth/guardian-invite", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ studentId: student.id }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        error?: string;
+        inviteCode?: string;
+      };
+      if (!res.ok || !data.ok || !data.inviteCode) {
+        addToast({
+          title: "Could not issue guardian code",
+          description: data.error ?? "Unable to generate guardian invitation code.",
+          variant: "error",
+        });
+        return;
+      }
+      setGuardianInviteCode(data.inviteCode);
+      addToast({
+        title: "Guardian invitation code generated",
+        description: "Share this single-use code directly with your parent or guardian.",
+        variant: "success",
+      });
+    } catch {
+      addToast({
+        title: "Network error",
+        description: "Unable to create guardian invitation.",
+        variant: "error",
+      });
+    } finally {
+      setIssuingGuardianInvite(false);
+    }
+  };
 
   const syncFormFromStudent = (st: StudentProfile) => {
     setName(st.name);
@@ -98,10 +141,22 @@ export default function StudentSettingsPage() {
   };
 
   useEffect(() => {
-    if (!isEditing) {
+    if (!isEditing && student) {
       syncFormFromStudent(student);
     }
   }, [student, isEditing]);
+
+  if (!student) {
+    return (
+      <PortalShell role="student">
+        <EmptyState
+          icon={<User className="h-6 w-6" />}
+          title="Student profile loading"
+          description="Your profile and privacy settings will appear once your session finishes loading."
+        />
+      </PortalShell>
+    );
+  }
 
   const handleSaveDetails = (e: React.FormEvent) => {
     e.preventDefault();
@@ -600,20 +655,44 @@ export default function StudentSettingsPage() {
                 </p>
               </div>
 
-              <div className="rounded-xl bg-lavender-50/70 border border-phoenix-100 p-3">
+              <div className="rounded-xl bg-lavender-50/70 border border-phoenix-100 p-3 space-y-2.5">
                 <p className="font-bold text-navy flex items-center gap-1.5">
                   <Sparkles className="h-3.5 w-3.5 text-phoenix-600" />
                   Career Counsellor &amp; Linked Guardian
                 </p>
-                <p className="text-navy-700 mt-1">
+                <p className="text-navy-700">
                   Counsellor: <strong>{assignedCounsellor?.name ?? "Unassigned"}</strong>
                 </p>
-                <p className="text-navy-600 mt-0.5">
+                <p className="text-navy-600">
                   Parent / Guardian:{" "}
                   <strong>
                     {linkedParent ? `${linkedParent.name} (${linkedParent.relation})` : "Not linked yet"}
                   </strong>
                 </p>
+                {session?.role === "student" && session.linkedProfileId === student.id && (
+                  <div className="pt-1 border-t border-phoenix-100 space-y-2">
+                    <button
+                      type="button"
+                      disabled={issuingGuardianInvite}
+                      onClick={handleIssueGuardianInvite}
+                      className="rounded-lg border border-phoenix-200 bg-white px-3 py-1.5 text-[11px] font-bold text-phoenix-700 hover:bg-phoenix-50 disabled:opacity-60"
+                    >
+                      {issuingGuardianInvite
+                        ? "Generating Invite Code..."
+                        : "Generate Parent / Guardian Invite Code"}
+                    </button>
+                    {guardianInviteCode && (
+                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-2.5 space-y-1">
+                        <p className="text-[11px] font-bold text-emerald-900">
+                          One-Time Code (expires in 48 hours):
+                        </p>
+                        <code className="block font-mono text-xs font-bold text-navy">
+                          {guardianInviteCode}
+                        </code>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {student.badges.length > 0 && (
