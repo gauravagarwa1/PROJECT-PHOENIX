@@ -36,12 +36,10 @@
 
 ## 4. Validation Gate Separation, PostgreSQL 17 Harness & Staging Prerequisites
 
-### Completed Locally (Offline Only — Not Live PostgreSQL Proof)
-- **Static SQL Checks:** [`src/__tests__/phase2Implementation.test.ts`](../src/__tests__/phase2Implementation.test.ts) validates balanced parens/quotes/transactions, `SET search_path = ''`, zero `DROP TABLE`/`SECURITY DEFINER`, causal outbox rules, lease tokens, privacy masking (`submitted_month`, `mode`), and hardened audit-context checks.
+### Completed Verification Gates
+- **Static SQL Checks:** [`src/__tests__/phase2Implementation.test.ts`](../src/__tests__/phase2Implementation.test.ts) validates balanced parens/quotes/transactions, `SET search_path = ''`, zero `DROP TABLE`, strictly scoped M3 `phoenix_rls_*` `SECURITY DEFINER` boolean helpers (`SET search_path = ''`, `SET row_security = off`, zero `SECURITY DEFINER` in M1/M2/M4), causal outbox rules, lease tokens, privacy masking (`submitted_month`, `mode`), and hardened audit-context checks.
 - **In-Memory Simulations:** Validates S1 backfill parity (`40` populated tables + profile-only null `account_id`), S2 worker lease/version/dead-letter simulation, S3 reverse-projection rollback simulation, and S4 gateway DTO redaction.
-
-### Not Yet Executed (Blocked Locally — Required Prerequisite Before Staging)
-- [ ] **Disposable PostgreSQL 17 Integration Suite (`docs/phase2-review-sql/postgres-integration/`):** Run `run-pg17-tests.sh` or `run-pg17-tests.ps1` against `postgres:17.12-alpine` (`docker-compose.postgres17.yml` or `PHOENIX_PG_TEST_URL`) verifying all 14 live DB scenarios (blocked on this workstation due to missing Docker / `psql`).
+- **Disposable PostgreSQL 17.12 CI Execution (`.github/workflows/phase2-postgres17.yml`):** Run [`51940911337`](https://github.com/gauravagarwa1/PROJECT-PHOENIX/actions/runs/51940911337) (commit `1dbe8a4`) executed M1–M4, `pg17_integration_suite.sql`, two-session concurrent guardian invite redemption (`1` winner / `0` double-redemptions), and two-session concurrent rate-limit checks (`5` allowed / `3` blocked, persisted `6|blocked`) cleanly on `postgres:17.12-alpine`. *(Local workstation Docker/`psql` run remains `NOT RUN`.)*
 
 ### Staging Rehearsal Gates (Required Before Any Production Sign-Off; Phase 2 Is NOT Production-Ready)
 - [ ] Pass all automated security, privilege, concurrency, outbox (out-of-order + duplicate delivery + stale-lock reclaim + dead-letter), and atomic rollback tests on an isolated Supabase staging clone.

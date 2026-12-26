@@ -46,12 +46,13 @@ export default function RecruiterCandidatePortfolioPage() {
   const approvedProjects = db.studentProjects.filter(
     (sp) => sp.studentId === candidate.id && sp.status === "approved"
   );
-  const existingApp = db.applications.find(
-    (a) => a.candidateId === candidate.id && a.jobId === job.id
-  );
+  const existingApp = job
+    ? db.applications.find((a) => a.candidateId === candidate.id && a.jobId === job.id)
+    : undefined;
 
   const handleScheduleInterview = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!job) return;
     let appId = existingApp?.id;
     if (!appId) {
       updateApplicationStatus({
@@ -101,60 +102,77 @@ export default function RecruiterCandidatePortfolioPage() {
         title={candidate.name}
         description={candidate.resumeHeadline ?? candidate.bio}
         actions={
-          <div className="flex gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                updateApplicationStatus({
-                  jobId: job.id,
-                  candidateId: candidate.id,
-                  matchScore: match.matchScore,
-                  status: "shortlisted",
-                  coverNote: `Shortlisted with ${match.matchScore}% verified skill match.`,
-                })
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl border border-phoenix-200 bg-white px-4 py-2 text-xs font-bold text-phoenix-800 hover:bg-phoenix-50"
+          job ? (
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  updateApplicationStatus({
+                    jobId: job.id,
+                    candidateId: candidate.id,
+                    matchScore: match.matchScore,
+                    status: "shortlisted",
+                    coverNote: `Shortlisted with ${match.matchScore}% verified skill match.`,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl border border-phoenix-200 bg-white px-4 py-2 text-xs font-bold text-phoenix-800 hover:bg-phoenix-50"
+              >
+                <UserCheck className="h-4 w-4" /> Shortlist
+              </button>
+              <button
+                type="button"
+                onClick={() => setInterviewModal(true)}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white"
+              >
+                <Calendar className="h-4 w-4" /> Schedule Interview
+              </button>
+            </div>
+          ) : (
+            <Link
+              href="/recruiter/jobs"
+              className="rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white"
             >
-              <UserCheck className="h-4 w-4" /> Shortlist
-            </button>
-            <button
-              type="button"
-              onClick={() => setInterviewModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-phoenix-gradient px-4 py-2 text-xs font-bold text-white"
-            >
-              <Calendar className="h-4 w-4" /> Schedule Interview
-            </button>
-          </div>
+              + Post Role to Shortlist
+            </Link>
+          )
         }
       />
 
       <div className="grid lg:grid-cols-12 gap-6">
         <HoverLiftCard className="lg:col-span-5 p-6 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-navy">Match Report · {job.title}</h2>
+            <h2 className="text-base font-bold text-navy">
+              Match Report · {job ? job.title : "No Job Posted"}
+            </h2>
             <span className="rounded-full bg-emerald-100 px-3 py-1 text-sm font-extrabold text-emerald-800">
               {match.matchScore}%
             </span>
           </div>
           <AnimatedProgressBar value={match.matchScore} heightClass="h-2.5" />
           <div className="space-y-2.5 pt-2">
-            {job.requiredSkills.map((req) => {
-              const sk = candidate.skills.find(
-                (s) => s.name.toLowerCase() === req.name.toLowerCase()
-              );
-              const lvl = sk?.level ?? 0;
-              return (
-                <div key={req.name} className="space-y-1 text-xs">
-                  <div className="flex justify-between font-semibold">
-                    <span>{req.name}</span>
-                    <span className={lvl >= req.minLevel ? "text-emerald-700" : "text-amber-700"}>
-                      {lvl}% (min {req.minLevel}%)
-                    </span>
+            {job ? (
+              job.requiredSkills.map((req) => {
+                const sk = candidate.skills.find(
+                  (s) => s.name.toLowerCase() === req.name.toLowerCase()
+                );
+                const lvl = sk?.level ?? 0;
+                return (
+                  <div key={req.name} className="space-y-1 text-xs">
+                    <div className="flex justify-between font-semibold">
+                      <span>{req.name}</span>
+                      <span className={lvl >= req.minLevel ? "text-emerald-700" : "text-amber-700"}>
+                        {lvl}% (min {req.minLevel}%)
+                      </span>
+                    </div>
+                    <AnimatedProgressBar value={lvl} heightClass="h-1.5" />
                   </div>
-                  <AnimatedProgressBar value={lvl} heightClass="h-1.5" />
-                </div>
-              );
-            })}
+                );
+              })
+            ) : (
+              <p className="text-xs text-navy-600">
+                Create a job posting first to compare required role skills against this candidate&apos;s verified skills.
+              </p>
+            )}
           </div>
           <p className="text-[11px] text-navy-500 pt-2 border-t border-phoenix-100">
             Note: Match reports assist human evaluation only—hiring decisions are always made by your team.
@@ -190,34 +208,36 @@ export default function RecruiterCandidatePortfolioPage() {
         </div>
       </div>
 
-      <ModalShell
-        open={interviewModal}
-        onClose={() => setInterviewModal(false)}
-        title={`Schedule Interview · ${candidate.name}`}
-        subtitle={`${job.title} at ${job.companyName}`}
-      >
-        <form onSubmit={handleScheduleInterview} className="space-y-3 text-xs">
-          <div>
-            <label className="block font-bold text-navy mb-1">Interview Date</label>
-            <input type="date" required value={scheduledFor} onChange={(e) => setScheduledFor(e.target.value)} className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
-          </div>
-          <div>
-            <label className="block font-bold text-navy mb-1">Format</label>
-            <select value={mode} onChange={(e) => setMode(e.target.value as InterviewRecord["mode"])} className="w-full rounded-xl border border-phoenix-200 px-3 py-2">
-              <option value="Portfolio Walkthrough">Portfolio Walkthrough</option>
-              <option value="Technical Assessment">Technical Assessment</option>
-              <option value="Video Panel">Video Panel</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-bold text-navy mb-1">Interviewer</label>
-            <input required value={interviewer} onChange={(e) => setInterviewer(e.target.value)} className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
-          </div>
-          <button type="submit" className="w-full rounded-xl bg-phoenix-gradient py-2.5 font-bold text-white">
-            Confirm Demo Interview
-          </button>
-        </form>
-      </ModalShell>
+      {job && (
+        <ModalShell
+          open={interviewModal}
+          onClose={() => setInterviewModal(false)}
+          title={`Schedule Interview · ${candidate.name}`}
+          subtitle={`${job.title} at ${job.companyName}`}
+        >
+          <form onSubmit={handleScheduleInterview} className="space-y-3 text-xs">
+            <div>
+              <label className="block font-bold text-navy mb-1">Interview Date</label>
+              <input type="date" required value={scheduledFor} onChange={(e) => setScheduledFor(e.target.value)} className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
+            </div>
+            <div>
+              <label className="block font-bold text-navy mb-1">Format</label>
+              <select value={mode} onChange={(e) => setMode(e.target.value as InterviewRecord["mode"])} className="w-full rounded-xl border border-phoenix-200 px-3 py-2">
+                <option value="Portfolio Walkthrough">Portfolio Walkthrough</option>
+                <option value="Technical Assessment">Technical Assessment</option>
+                <option value="Video Panel">Video Panel</option>
+              </select>
+            </div>
+            <div>
+              <label className="block font-bold text-navy mb-1">Interviewer</label>
+              <input required value={interviewer} onChange={(e) => setInterviewer(e.target.value)} className="w-full rounded-xl border border-phoenix-200 px-3 py-2" />
+            </div>
+            <button type="submit" className="w-full rounded-xl bg-phoenix-gradient py-2.5 font-bold text-white">
+              Confirm Interview
+            </button>
+          </form>
+        </ModalShell>
+      )}
     </PortalShell>
   );
 }

@@ -296,9 +296,21 @@ export function getEligibleRecruiterCandidates(
 
 export function computeCandidateJobMatch(
   candidate: StudentProfile,
-  job: JobPosting,
+  job: JobPosting | null | undefined,
   studentProjects: StudentProjectProgress[]
 ): CandidateMatchResult {
+  const verifiedProjectCount = studentProjects.filter(
+    (sp) => sp.studentId === candidate.id && sp.status === "approved"
+  ).length;
+  if (!job) {
+    return {
+      candidate,
+      matchScore: 0,
+      matchedSkills: [],
+      missingSkills: [],
+      verifiedProjectCount,
+    };
+  }
   const skillMap = new Map(candidate.skills.map((s) => [s.name.toLowerCase(), s.level]));
   const matchedSkills: CandidateMatchResult["matchedSkills"] = [];
   const missingSkills: CandidateMatchResult["missingSkills"] = [];
@@ -317,9 +329,6 @@ export function computeCandidateJobMatch(
 
   const baseSkillScore =
     job.requiredSkills.length > 0 ? (totalRatio / job.requiredSkills.length) * 100 : 70;
-  const verifiedProjectCount = studentProjects.filter(
-    (sp) => sp.studentId === candidate.id && sp.status === "approved"
-  ).length;
   const portfolioBoost = Math.min(8, verifiedProjectCount * 2);
 
   return {

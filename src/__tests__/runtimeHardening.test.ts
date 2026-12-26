@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { createSeedDatabase } from "@/data/seedDatabase";
 import { hashPassword, signSessionToken } from "@/lib/auth";
+import { canAccessStudentRecord, scopeDatabaseForActor } from "@/lib/authorization";
 import { SESSION_COOKIE_NAME } from "@/lib/constants";
 import {
   checkAndRecordDistributedRateLimit,
@@ -20,7 +21,7 @@ import {
   RevisionConflictError,
   writeServerDb,
 } from "@/lib/serverDb";
-import { getEligibleRecruiterCandidates } from "@/services/recommendationService";
+import { computeCandidateJobMatch, getEligibleRecruiterCandidates } from "@/services/recommendationService";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as forgotPasswordPost } from "@/app/api/auth/forgot-password/route";
 import { POST as resetPasswordPost } from "@/app/api/auth/reset-password/route";
@@ -898,6 +899,7 @@ describe("Runtime Security, Concurrency, Distributed Rate-Limit & Privacy Harden
         applications: Array<{
           id: string;
           candidateId: string;
+          appliedAt: string;
           status: string;
           coverNote: string;
           recruiterNotes?: string;
@@ -905,6 +907,7 @@ describe("Runtime Security, Concurrency, Distributed Rate-Limit & Privacy Harden
         interviews: Array<{
           id: string;
           candidateId: string;
+          scheduledFor: string;
           status: string;
           interviewer: string;
         }>;
@@ -914,11 +917,13 @@ describe("Runtime Security, Concurrency, Distributed Rate-Limit & Privacy Harden
     expect(redactedApp).toBeTruthy();
     expect(redactedApp?.status).toBe("Consent Withdrawn");
     expect(redactedApp?.candidateId).not.toBe("stu-aditi-18");
+    expect(redactedApp?.appliedAt).toBe("");
     expect(redactedApp?.recruiterNotes).toBeUndefined();
 
     const redactedInterview = recruiterDbJson.db.interviews.find((i) => i.id === "int-aditi-1");
     expect(redactedInterview?.status).toBe("Consent Withdrawn");
     expect(redactedInterview?.candidateId).not.toBe("stu-aditi-18");
+    expect(redactedInterview?.scheduledFor).toBe("");
 
     // Internal DB preserves original historical record for audit/retention
     const storedAfter = await readServerDb();
@@ -926,7 +931,7 @@ describe("Runtime Security, Concurrency, Distributed Rate-Limit & Privacy Harden
     expect(internalApp?.candidateId).toBe("stu-aditi-18");
     expect(internalApp?.status).toBe("shortlisted");
 
-    // Recruiter cannot shortlist or schedule interview after consent withdrawal
+    // Recruiter cannot shortlist or schedule/update interview after consent withdrawal
     const blockedShortlist = await phoenixPost(
       makeReq("http://localhost/api/phoenix", {
         method: "POST",
@@ -942,6 +947,130 @@ describe("Runtime Security, Concurrency, Distributed Rate-Limit & Privacy Harden
       })
     );
     expect(blockedShortlist.status).toBe(403);
+
+    const blockedInterviewUpdate = await phoenixPost(
+      makeReq("http://localhost/api/phoenix", {
+        method: "POST",
+        token: recAToken,
+        body: {
+          action: "update_interview",
+          interviewId: "int-aditi-1",
+          status: "completed",
+          notes: "Should be blocked after consent withdrawal",
+        },
+      })
+    );
+    expect(blockedInterviewUpdate.status).toBe(403);
+  });
+
+  it("F: fails closed for null-institution admins, locks unverified admin-enrolled adults, and handles zero-job matching safely", async () => {
+    const db = await readServerDb();
+    const nullInstAdmin = {
+      id: "acc-null-inst-admin",
+      email: "null.admin@external.edu",
+      passwordHash: hashPassword("AdminPass123!"),
+      isDemo: false,
+      isActive: true,
+      role: "admin" as const,
+      name: "Null Inst Admin",
+      title: "Institution Admin",
+      avatarInitials: "NA",
+      linkedProfileId: "adm-null-inst",
+      institution: "",
+      createdAt: new Date().toISOString(),
+      sessionGeneration: 0,
+    };
+    const instStudent = {
+      ...db.students[0],
+      id: "stu-isolated-org",
+      isDemo: false,
+      institution: "Isolated Academy",
+    };
+    const nextDb = await writeServerDb({
+      ...db,
+      accounts: [nullInstAdmin, ...db.accounts],
+      students: [instStudent, ...db.students],
+    });
+
+    const nullAdminActor = {
+      jti: "jti-null-admin",
+      accountId: nullInstAdmin.id,
+      role: "admin" as const,
+      email: nullInstAdmin.email,
+      name: nullInstAdmin.name,
+      linkedProfileId: nullInstAdmin.linkedProfileId,
+      isDemo: false,
+      gen: 0,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    };
+    expect(canAccessStudentRecord(nullAdminActor, instStudent, nextDb)).toBe(false);
+    const scopedNullAdmin = scopeDatabaseForActor(nextDb, nullAdminActor);
+    expect(scopedNullAdmin.students).toHaveLength(0);
+    expect(scopedNullAdmin.accounts).toHaveLength(0);
+    expect(scopedNullAdmin.teachers).toHaveLength(0);
+    expect(scopedNullAdmin.counsellors).toHaveLength(0);
+
+    // Non-demo admin enrolling a graduate via add_student_record must keep dobVerified=false and recruiter consent locked
+    const validAdminAcc = {
+      ...nullInstAdmin,
+      id: "acc-valid-inst-admin",
+      email: "valid.admin@isolated.edu",
+      linkedProfileId: "adm-valid-inst",
+      institution: "Isolated Academy",
+    };
+    await writeServerDb({
+      ...nextDb,
+      accounts: [validAdminAcc, ...nextDb.accounts],
+    });
+    const validAdminToken = signSessionToken({
+      accountId: validAdminAcc.id,
+      role: "admin",
+      email: validAdminAcc.email,
+      name: validAdminAcc.name,
+      linkedProfileId: validAdminAcc.linkedProfileId,
+      isDemo: false,
+    });
+    const enrollRes = await phoenixPost(
+      makeReq("http://localhost/api/phoenix", {
+        method: "POST",
+        token: validAdminToken,
+        body: {
+          action: "add_student_record",
+          student: {
+            name: "Graduate Without Verified DOB",
+            email: "unverified.grad@isolated.edu",
+            classOrYear: "Graduate Candidate",
+            stageId: "stage_6_employment",
+            age: 22,
+            isAdultEligibleForRecruitment: true,
+            consentToRecruiterDiscovery: true,
+            institution: "Isolated Academy",
+            bio: "",
+            location: "Guwahati",
+            teacherIds: [],
+            interests: [],
+            skills: [],
+            completedProjectsCount: 0,
+            overallProgress: 0,
+            streakDays: 0,
+            badges: [],
+            timeline: [],
+          },
+        },
+      })
+    );
+    expect(enrollRes.status).toBe(200);
+    const postEnroll = await readServerDb();
+    const enrolled = postEnroll.students.find((s) => s.email === "unverified.grad@isolated.edu")!;
+    expect(enrolled.dobVerified).toBe(false);
+    expect(enrolled.isAdultEligibleForRecruitment).toBe(false);
+    expect(enrolled.consentToRecruiterDiscovery).toBe(false);
+
+    // Zero-job match helper must never throw when recruiter has no jobs posted yet
+    const safeZeroJobMatch = computeCandidateJobMatch(instStudent, undefined, []);
+    expect(safeZeroJobMatch.matchScore).toBe(0);
+    expect(safeZeroJobMatch.matchedSkills).toEqual([]);
   });
 
   it("Static SQL Check: validates unexecuted runtime concurrency and rate-limit migration hardening", () => {

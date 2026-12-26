@@ -107,9 +107,11 @@ export default function RecruiterCandidatesPage() {
       ) : (
         <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-5">
           {matched.map((item) => {
-            const existingApp = db.applications.find(
-              (a) => a.jobId === activeJob.id && a.candidateId === item.candidate.id
-            );
+            const existingApp = activeJob
+              ? db.applications.find(
+                  (a) => a.jobId === activeJob.id && a.candidateId === item.candidate.id
+                )
+              : undefined;
             return (
               <HoverLiftCard key={item.candidate.id} className="p-5 flex flex-col justify-between space-y-4">
                 <div className="space-y-3">
@@ -146,7 +148,7 @@ export default function RecruiterCandidatesPage() {
 
                 <div className="pt-3 border-t border-phoenix-100 flex items-center gap-2">
                   <Link
-                    href={`/recruiter/candidates/${item.candidate.id}?job=${activeJob.id}`}
+                    href={`/recruiter/candidates/${item.candidate.id}${activeJob ? `?job=${activeJob.id}` : ""}`}
                     className="flex-1 text-center rounded-xl border border-phoenix-200 px-3 py-2 text-xs font-bold text-navy hover:bg-lavender-50"
                   >
                     Portfolio & Match
@@ -156,7 +158,7 @@ export default function RecruiterCandidatesPage() {
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       {existingApp.status.replace("_", " ")}
                     </span>
-                  ) : (
+                  ) : activeJob ? (
                     <button
                       type="button"
                       onClick={() =>
@@ -174,6 +176,13 @@ export default function RecruiterCandidatesPage() {
                       <UserCheck className="h-3.5 w-3.5" />
                       Shortlist
                     </button>
+                  ) : (
+                    <Link
+                      href="/recruiter/jobs"
+                      className="flex-1 text-center rounded-xl border border-phoenix-200 bg-lavender-50 px-3 py-2 text-xs font-bold text-phoenix-700 hover:bg-phoenix-50"
+                    >
+                      Post a Role First
+                    </Link>
                   )}
                 </div>
               </HoverLiftCard>

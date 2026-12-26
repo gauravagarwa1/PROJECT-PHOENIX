@@ -666,7 +666,7 @@ export async function POST(req: NextRequest) {
                 id: consentId,
                 studentId: student.id,
                 consentType: "recruiter_discovery",
-                granted: Boolean(student.isAdultEligibleForRecruitment && requestedConsent),
+                granted: Boolean(isVerifiedAdult && requestedConsent),
                 actorUserId: actor.accountId,
                 recordedAt: new Date().toISOString(),
               },
@@ -886,6 +886,23 @@ export async function POST(req: NextRequest) {
             );
           }
         }
+        const interviewCandidate = db.students.find((s) => s.id === interview.candidateId);
+        if (
+          !interviewCandidate ||
+          !isDiscoverableCandidate(interviewCandidate, {
+            includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+            accounts: db.accounts,
+          })
+        ) {
+          return NextResponse.json(
+            {
+              ok: false,
+              error:
+                "Privacy safeguard: candidate consent withdrawn or ineligible; interview updates blocked.",
+            },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.updateInterviewStatus(db, op.interviewId, op.status, op.notes);
         nextDb = appendAuditLog(nextDb, {
           actorUserId: actor.accountId,
@@ -969,11 +986,6 @@ export async function POST(req: NextRequest) {
           !actor.isDemo && actorAccount?.institution?.trim()
             ? actorAccount.institution.trim()
             : op.student.institution;
-        const isAdultStage =
-          op.student.stageId === "stage_4_graduation" ||
-          op.student.stageId === "stage_5_career_prep" ||
-          op.student.stageId === "stage_6_employment";
-        const verifiedAdult = isAdultStage && op.student.age >= 18;
         const safeStudent: Omit<StudentProfile, "id"> = {
           ...op.student,
           institution: authoritativeInstitution,
@@ -982,8 +994,10 @@ export async function POST(req: NextRequest) {
             ...i,
             domain: i.domain as DomainName,
           })),
-          isAdultEligibleForRecruitment: verifiedAdult && op.student.isAdultEligibleForRecruitment,
-          consentToRecruiterDiscovery: verifiedAdult && op.student.consentToRecruiterDiscovery,
+          // Unverified admin-enrolled records never enter recruiter discovery without verified DOB & student opt-in
+          dobVerified: false,
+          isAdultEligibleForRecruitment: false,
+          consentToRecruiterDiscovery: false,
         };
         nextDb = PhoenixRepository.addStudentRecord(db, safeStudent);
         nextDb = appendAuditLog(nextDb, {

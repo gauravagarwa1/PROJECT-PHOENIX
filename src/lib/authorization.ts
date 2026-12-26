@@ -172,12 +172,15 @@ export function canRecruiterAccessJob(
 
   if (actor.role === "admin") {
     if (isDemoActor) return true;
-    return !SEED_DEMO_JOB_IDS.has(job.id) && (
-      !job.createdByAccountId ||
+    const actorInstitution = actorAccount?.institution?.trim();
+    if (!actorInstitution) return false;
+    return (
+      !SEED_DEMO_JOB_IDS.has(job.id) &&
+      Boolean(job.createdByAccountId) &&
       db.accounts.some(
         (a) =>
           a.id === job.createdByAccountId &&
-          isSameInstitution(a.institution, actorAccount?.institution)
+          isSameInstitution(a.institution, actorInstitution)
       )
     );
   }
@@ -330,7 +333,7 @@ export function canAccessStudentRecord(
     case "admin": {
       if (actor.isDemo) return true;
       const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
-      if (!actorAccount?.institution) return true;
+      if (!actorAccount?.institution?.trim()) return false;
       return isSameInstitution(actorAccount.institution, student.institution);
     }
     case "recruiter":
@@ -444,8 +447,8 @@ export function scopeDatabaseForActor(
         return (
           !isDemoAccount(a) &&
           !demoProfileIds.has(a.linkedProfileId) &&
-          (!actorInstitution ||
-            (a.institution?.trim().toLowerCase() ?? "") === actorInstitution)
+          Boolean(actorInstitution) &&
+          (a.institution?.trim().toLowerCase() ?? "") === actorInstitution
         );
       }
       return a.id === actor.accountId;
@@ -470,8 +473,7 @@ export function scopeDatabaseForActor(
           if (demoProfileIds.has(s.id)) return false;
           if (
             actor.role === "admin" &&
-            actorInstitution &&
-            s.institution.trim().toLowerCase() !== actorInstitution
+            (!actorInstitution || s.institution.trim().toLowerCase() !== actorInstitution)
           ) {
             return false;
           }
@@ -546,6 +548,7 @@ export function scopeDatabaseForActor(
               : {
                   ...a,
                   candidateId: `redacted-${a.id}`,
+                  appliedAt: "",
                   status: "Consent Withdrawn" as const,
                   matchScore: 0,
                   coverNote:
@@ -573,6 +576,7 @@ export function scopeDatabaseForActor(
               : {
                   ...i,
                   candidateId: `redacted-${i.id}`,
+                  scheduledFor: "",
                   status: "Consent Withdrawn" as const,
                   interviewer: "Redacted",
                   notes: "Candidate details redacted — Consent Withdrawn.",
@@ -607,8 +611,8 @@ export function scopeDatabaseForActor(
         ? db.teachers.filter(
             (t) =>
               !demoProfileIds.has(t.id) &&
-              (!actorInstitution ||
-                t.institution.trim().toLowerCase() === actorInstitution)
+              Boolean(actorInstitution) &&
+              t.institution.trim().toLowerCase() === actorInstitution
           )
         : actor.role === "student" || actor.role === "parent"
           ? db.teachers.filter((t) =>
@@ -624,8 +628,8 @@ export function scopeDatabaseForActor(
         ? db.counsellors.filter(
             (c) =>
               !demoProfileIds.has(c.id) &&
-              (!actorInstitution ||
-                c.institution.trim().toLowerCase() === actorInstitution)
+              Boolean(actorInstitution) &&
+              c.institution.trim().toLowerCase() === actorInstitution
           )
         : actor.role === "student" || actor.role === "parent"
           ? db.counsellors.filter((c) =>
