@@ -17,6 +17,7 @@
  */
 
 import fs from 'node:fs';
+import https from 'node:https';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { KNOWN_PRODUCTION_PROJECT_REFS } from './staging-env-guard';
@@ -24,10 +25,15 @@ import { parseEnvFileContent, runStagingPreflight } from './staging-preflight';
 
 export interface StagingConnectivityReport {
   ok: boolean;
-  mode: 'postgres-readonly' | 'rest-anon-ping' | 'blocked';
+  mode: 'postgres-readonly' | 'auth-health-ping' | 'blocked';
   projectRef: string | null;
   serverVersion?: string;
   currentDatabase?: string;
+  authService?: {
+    name: string;
+    version: string;
+    httpStatus: number;
+  };
   limitation?: string;
   errors: string[];
 }
@@ -37,10 +43,16 @@ export interface ReadOnlyConnectivityAdapter {
     serverVersion: string;
     currentDatabase: string;
   }>;
-  probeAnonRestRoot?(
+  probeAuthHealth?(
     supabaseUrl: string,
     anonKey: string
-  ): Promise<{ reachable: boolean; status: number }>;
+  ): Promise<{
+    reachable: boolean;
+    status: number;
+    serviceName?: string;
+    version?: string;
+    errorMessage?: string;
+  }>;
 }
 
 export function validateReadOnlyPostgresTarget(
@@ -116,15 +128,84 @@ export function createDefaultReadOnlyAdapter(): ReadOnlyConnectivityAdapter {
       const [serverVersion, currentDatabase] = lastLine.split('|');
       return { serverVersion, currentDatabase };
     },
-    async probeAnonRestRoot(supabaseUrl: string, anonKey: string) {
-      const res = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/rest/v1/`, {
-        method: 'GET',
-        headers: {
-          apikey: anonKey,
-          Accept: 'application/openapi+json',
-        },
-      });
-      return { reachable: res.ok, status: res.status };
+    async probeAuthHealth(supabaseUrl: string, anonKey: string) {
+      const target = `${supabaseUrl.replace(/\/+$/, '')}/auth/v1/health`;
+      const runOnce = () =>
+        new Promise<{
+          reachable: boolean;
+          status: number;
+          serviceName?: string;
+          version?: string;
+          errorMessage?: string;
+        }>((resolve, reject) => {
+          const req = https.get(
+            target,
+            {
+              family: 4,
+              timeout: 15000,
+              headers: {
+                apikey: anonKey,
+                Accept: 'application/json',
+              },
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (chunk) => {
+                body += chunk;
+              });
+              res.on('end', () => {
+                const status = res.statusCode ?? 0;
+                try {
+                  const parsed = JSON.parse(body) as {
+                    name?: string;
+                    version?: string;
+                    message?: string;
+                  };
+                  if (status === 200 && parsed.name === 'GoTrue') {
+                    resolve({
+                      reachable: true,
+                      status,
+                      serviceName: parsed.name,
+                      version: parsed.version ?? 'unknown',
+                    });
+                    return;
+                  }
+                  resolve({
+                    reachable: false,
+                    status,
+                    errorMessage: parsed.message ?? `Unexpected Auth health status HTTP ${status}`,
+                  });
+                } catch {
+                  resolve({
+                    reachable: false,
+                    status,
+                    errorMessage: `Non-JSON response from Auth health endpoint (HTTP ${status})`,
+                  });
+                }
+              });
+            }
+          );
+          req.on('timeout', () => {
+            req.destroy(new Error('CONNECT_TIMEOUT'));
+          });
+          req.on('error', reject);
+        });
+
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          return await runOnce();
+        } catch (err) {
+          if (attempt === 1) {
+            return {
+              reachable: false,
+              status: 0,
+              errorMessage:
+                err instanceof Error ? err.message : 'Network error reaching Auth health endpoint',
+            };
+          }
+        }
+      }
+      return { reachable: false, status: 0, errorMessage: 'Unreachable' };
     },
   };
 }
@@ -179,27 +260,33 @@ export async function runReadOnlyStagingCheck(
     }
   }
 
-  // Without a dedicated Postgres READ ONLY URL, fall back strictly to zero-table REST OpenAPI ping with anon key (NEVER service_role).
-  if (adapter.probeAnonRestRoot) {
+  // Without a dedicated Postgres READ ONLY URL, verify staging API reachability via GET /auth/v1/health
+  // using ONLY NEXT_PUBLIC_SUPABASE_ANON_KEY (never SUPABASE_SERVICE_ROLE_KEY and zero data table queries).
+  if (adapter.probeAuthHealth) {
     const supabaseUrl = env.SUPABASE_URL!.trim();
     const anonKey = env.NEXT_PUBLIC_SUPABASE_ANON_KEY!.trim();
-    const ping = await adapter.probeAnonRestRoot(supabaseUrl, anonKey);
+    const ping = await adapter.probeAuthHealth(supabaseUrl, anonKey);
     if (!ping.reachable) {
       return {
         ok: false,
-        mode: 'rest-anon-ping',
+        mode: 'auth-health-ping',
         projectRef,
         limitation:
-          'STAGING_READONLY_DATABASE_URL not configured; REST OpenAPI ping returned non-2xx status.',
-        errors: [`Anon REST ping returned HTTP ${ping.status}`],
+          'STAGING_READONLY_DATABASE_URL not configured; Auth health ping (/auth/v1/health) failed without touching user data or service_role.',
+        errors: [ping.errorMessage ?? `Auth health ping returned HTTP ${ping.status}`],
       };
     }
     return {
       ok: true,
-      mode: 'rest-anon-ping',
+      mode: 'auth-health-ping',
       projectRef,
+      authService: {
+        name: ping.serviceName ?? 'GoTrue',
+        version: ping.version ?? 'unknown',
+        httpStatus: ping.status,
+      },
       limitation:
-        'Verified REST endpoint reachability using public anon key without touching user tables or service_role. Provide STAGING_READONLY_DATABASE_URL with psql installed to query SQL version() and current_database().',
+        'Verified Supabase Auth health (/auth/v1/health) using only public publishable key (Data API /rest/v1/ OpenAPI root restricts publishable keys; zero table queries or service_role used). Provide STAGING_READONLY_DATABASE_URL with psql installed to verify SQL version() and current_database().',
       errors: [],
     };
   }
