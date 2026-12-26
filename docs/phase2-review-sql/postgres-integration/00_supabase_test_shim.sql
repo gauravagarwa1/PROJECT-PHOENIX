@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS public.consent_records (
   consent_type text NOT NULL,
   granted boolean NOT NULL,
   actor_user_id text NOT NULL,
+  ip_hash text,
   recorded_at timestamptz NOT NULL DEFAULT now()
 );
 
