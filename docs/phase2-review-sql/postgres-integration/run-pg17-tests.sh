@@ -9,6 +9,14 @@ mkdir -p "${LOG_DIR}"
 
 USE_DOCKER=0
 if [ -n "${PHOENIX_PG_TEST_URL:-}" ]; then
+  if printf '%s' "${PHOENIX_PG_TEST_URL}" | grep -qiE 'supabase\.(co|com)|pooler\.|fiqfszrqwyjngkolcdoy'; then
+    echo "REFUSED: PHOENIX_PG_TEST_URL must never point to a Supabase/remote host."
+    exit 3
+  fi
+  if ! printf '%s' "${PHOENIX_PG_TEST_URL}" | grep -qiE '^postgres(ql)?://[^/@]+@(127\.0\.0\.1|localhost|postgres|postgres17|host\.docker\.internal)(:[0-9]+)?/'; then
+    echo "REFUSED: PHOENIX_PG_TEST_URL must target an isolated local/disposable container host."
+    exit 3
+  fi
   PG_URL="${PHOENIX_PG_TEST_URL}"
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   USE_DOCKER=1

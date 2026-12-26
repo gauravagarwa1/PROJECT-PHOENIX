@@ -7,6 +7,7 @@
 
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { assertStagingMigrationEnv, redactSensitiveForLog } from './staging-env-guard';
 
 export type OutboxOperation = 'upsert' | 'delete' | 'withdraw_consent' | 'verify_dob' | 'snapshot_sync';
 
@@ -247,21 +248,28 @@ const isCli =
   process.argv[1]?.replace(/\\/g, '/').endsWith('drain-outbox-worker.ts');
 
 if (isCli) {
-  const url = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) {
-    console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.');
+  const explicitConfirm = process.argv.includes('--confirm-staging');
+  try {
+    const envCheck = assertStagingMigrationEnv(process.env, {
+      operation: 'drain-outbox-worker',
+      requiresWriteConfirmation: true,
+      explicitConfirmFlag: explicitConfirm,
+    });
+    const client = createClient(envCheck.supabaseUrl, envCheck.serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const adapter = createSupabaseOutboxAdapter(client);
+    drainOutboxBatch(adapter)
+      .then(async (metrics) => {
+        const health = await adapter.reconcileOutboxState();
+        console.log(JSON.stringify(redactSensitiveForLog({ metrics, health }), null, 2));
+      })
+      .catch((err) => {
+        console.error('Outbox drain failed:', err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  const adapter = createSupabaseOutboxAdapter(client);
-  drainOutboxBatch(adapter)
-    .then(async (metrics) => {
-      const health = await adapter.reconcileOutboxState();
-      console.log(JSON.stringify({ metrics, health }, null, 2));
-    })
-    .catch((err) => {
-      console.error('Outbox drain failed:', err);
-      process.exit(1);
-    });
 }

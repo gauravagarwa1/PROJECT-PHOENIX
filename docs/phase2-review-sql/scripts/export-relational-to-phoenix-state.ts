@@ -6,6 +6,7 @@
 
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { assertStagingMigrationEnv, redactSensitiveForLog } from './staging-env-guard';
 import type {
   AcademicStageId,
   AuditLogRecord,
@@ -905,29 +906,49 @@ const isCli =
   process.argv[1]?.replace(/\\/g, '/').endsWith('export-relational-to-phoenix-state.ts');
 
 if (isCli) {
-  const url = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) {
-    console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.');
-    process.exit(1);
-  }
-  const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  runConsistentReverseExport(client, { commit: false })
-    .then((res) =>
-      console.log(
-        JSON.stringify(
-          {
-            parityCounts: res.parityCounts,
-            multiChildWarnings: res.multiChildWarnings,
-            payloadChecksumSha256: res.payloadChecksumSha256,
-          },
-          null,
-          2
+  const commit = process.argv.includes('--commit');
+  const explicitConfirm = process.argv.includes('--confirm-staging');
+  try {
+    const envCheck = assertStagingMigrationEnv(process.env, {
+      operation: `export-relational-to-phoenix-state (${commit ? 'commit' : 'dry-run'})`,
+      requiresWriteConfirmation: commit,
+      explicitConfirmFlag: explicitConfirm,
+    });
+    const client = createClient(envCheck.supabaseUrl, envCheck.serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    const actorAccountId = process.env.PHOENIX_OPERATOR_ACCOUNT_ID?.trim();
+    const reason = process.env.PHOENIX_ROLLBACK_REASON?.trim();
+    const rawExpectedRev = process.env.PHOENIX_EXPECTED_REVISION?.trim();
+    const expectedRevision =
+      rawExpectedRev !== undefined && rawExpectedRev !== '' && /^\d+$/.test(rawExpectedRev)
+        ? Number(rawExpectedRev)
+        : 0;
+    runConsistentReverseExport(client, {
+      commit,
+      expectedRevision,
+      actorAccountId,
+      reason,
+    })
+      .then((res) =>
+        console.log(
+          JSON.stringify(
+            redactSensitiveForLog({
+              parityCounts: res.parityCounts,
+              multiChildWarnings: res.multiChildWarnings,
+              payloadChecksumSha256: res.payloadChecksumSha256,
+            }),
+            null,
+            2
+          )
         )
       )
-    )
-    .catch((err) => {
-      console.error('Consistent reverse export failed:', err);
-      process.exit(1);
-    });
+      .catch((err) => {
+        console.error('Consistent reverse export failed:', err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  }
 }

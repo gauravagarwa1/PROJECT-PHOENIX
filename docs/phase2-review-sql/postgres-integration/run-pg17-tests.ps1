@@ -9,6 +9,13 @@ $DockerCmd = Get-Command docker -ErrorAction SilentlyContinue
 $PsqlCmd = Get-Command psql -ErrorAction SilentlyContinue
 $UseDocker = $false
 
+if ($PgUrl) {
+  if ($PgUrl -match 'supabase\.(co|com)|pooler\.|fiqfszrqwyjngkolcdoy' -or $PgUrl -notmatch '^postgres(ql)?://[^/@]+@(127\.0\.0\.1|localhost|postgres|postgres17|host\.docker\.internal)(:[0-9]+)?/') {
+    Write-Error "REFUSED: PHOENIX_PG_TEST_URL must point strictly to an isolated local/disposable database host."
+    exit 3
+  }
+}
+
 if (-not $PgUrl -and $DockerCmd) {
   $null = docker info 2>&1
   if ($LASTEXITCODE -eq 0) {

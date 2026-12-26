@@ -7,6 +7,7 @@
 import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { PhoenixDatabase, StudentProfile } from '../../../src/types/phoenix';
+import { assertStagingMigrationEnv, redactSensitiveForLog } from './staging-env-guard';
 
 export type BackfillMode = 'dry-run' | 'apply';
 
@@ -1764,17 +1765,24 @@ const isCli =
 if (isCli) {
   const mode: BackfillMode = process.argv.includes('--apply') ? 'apply' : 'dry-run';
   const resume = process.argv.includes('--resume');
-  const url = process.env.SUPABASE_URL ?? process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key) {
-    console.error('Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY.');
+  const explicitConfirm = process.argv.includes('--confirm-staging');
+  try {
+    const envCheck = assertStagingMigrationEnv(process.env, {
+      operation: `backfill-phase2-relational (${mode})`,
+      requiresWriteConfirmation: mode === 'apply',
+      explicitConfirmFlag: explicitConfirm,
+    });
+    const client = createClient(envCheck.supabaseUrl, envCheck.serviceRoleKey, {
+      auth: { persistSession: false, autoRefreshToken: false },
+    });
+    runCompleteBackfill(createSupabaseBackfillAdapter(client), { mode, resume })
+      .then((res) => console.log(JSON.stringify(redactSensitiveForLog(res), null, 2)))
+      .catch((err) => {
+        console.error('Backfill failed:', err instanceof Error ? err.message : String(err));
+        process.exit(1);
+      });
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
-  const client = createClient(url, key, { auth: { persistSession: false, autoRefreshToken: false } });
-  runCompleteBackfill(createSupabaseBackfillAdapter(client), { mode, resume })
-    .then((res) => console.log(JSON.stringify(res, null, 2)))
-    .catch((err) => {
-      console.error('Backfill failed:', err);
-      process.exit(1);
-    });
 }
