@@ -130,8 +130,8 @@ BEGIN
     (v_rec_a, v_acc_rec_a, v_comp_a, 'Recruiter Alpha', 'TA Lead'),
     (v_rec_b, v_acc_rec_b, v_comp_b, 'Recruiter Beta', 'TA Lead');
 
-  INSERT INTO public.teacher_assignments (institution_id, teacher_id, student_id, assigned_by_account_id)
-  VALUES (v_inst_a, v_tea_a, v_stu_minor, v_acc_admin_a);
+  INSERT INTO public.teacher_assignments (institution_id, teacher_id, student_id)
+  VALUES (v_inst_a, v_tea_a, v_stu_minor);
 
   INSERT INTO public.counsellor_guidance_notes (institution_id, student_id, counsellor_id, note_text)
   VALUES (v_inst_a, v_stu_adult, v_cou_a, 'Private counselling note — strictly invisible to recruiters/parents');
