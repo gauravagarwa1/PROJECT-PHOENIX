@@ -1,5 +1,4 @@
 import fs from 'node:fs';
-import { EventEmitter } from 'node:events';
 import https from 'node:https';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -26,7 +25,6 @@ import {
   runStagingPreflight,
 } from '../../docs/phase2-review-sql/scripts/staging-preflight';
 import {
-  createDefaultReadOnlyAdapter,
   runReadOnlyStagingCheck,
   validateReadOnlyPostgresTarget,
   type ReadOnlyConnectivityAdapter,
@@ -433,15 +431,8 @@ describe('Phase 2 Controlled Staging Environment Safety & Operational Guards', (
       serverVersion: 'PostgreSQL 17.12',
       currentDatabase: 'postgres',
     }));
-    const pingSpy = vi.fn(async () => ({
-      reachable: true,
-      status: 200,
-      serviceName: 'GoTrue',
-      version: 'v2.200.0',
-    }));
     const mockAdapter: ReadOnlyConnectivityAdapter = {
       queryPostgresVersionAndDb: querySpy,
-      probeAuthHealth: pingSpy,
     };
 
     const blockedCheck = await runReadOnlyStagingCheck(
@@ -456,7 +447,7 @@ describe('Phase 2 Controlled Staging Environment Safety & Operational Guards', (
     expect(blockedCheck.ok).toBe(false);
     expect(blockedCheck.mode).toBe('blocked');
     expect(querySpy).not.toHaveBeenCalled();
-    expect(pingSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
 
     // Read-only Postgres host mismatch refused cleanly
     expect(() =>
@@ -480,162 +471,58 @@ describe('Phase 2 Controlled Staging Environment Safety & Operational Guards', (
     expect(pgCheck.currentDatabase).toBe('postgres');
     expect(querySpy).toHaveBeenCalledTimes(1);
 
-    // Without STAGING_READONLY_DATABASE_URL, falls back strictly to /auth/v1/health ping using publishable key + explicit limitation note
-    const authPingCheck = await runReadOnlyStagingCheck(synthEnv, mockAdapter);
-    expect(authPingCheck.ok).toBe(true);
-    expect(authPingCheck.mode).toBe('auth-health-ping');
-    expect(authPingCheck.authService).toEqual({
-      name: 'GoTrue',
-      version: 'v2.200.0',
-      httpStatus: 200,
-    });
-    expect(authPingCheck.limitation).toContain('STAGING_READONLY_DATABASE_URL');
-    expect(pingSpy).toHaveBeenCalledTimes(1);
+    // Without STAGING_READONLY_DATABASE_URL, returns clear 'blocked' result AND makes ZERO REST OpenAPI or HTTP calls
+    const httpsGetSpy = vi.spyOn(https, 'get');
+    const missingPgUrlCheck = await runReadOnlyStagingCheck(synthEnv, mockAdapter);
+    expect(missingPgUrlCheck.ok).toBe(false);
+    expect(missingPgUrlCheck.mode).toBe('blocked');
+    expect(missingPgUrlCheck.projectRef).toBe('stgphoenixsynth02');
+    expect(missingPgUrlCheck.limitation).toContain('STAGING_READONLY_DATABASE_URL');
+    expect(missingPgUrlCheck.errors[0]).toContain('STAGING_READONLY_DATABASE_URL is not configured');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(httpsGetSpy).not.toHaveBeenCalled();
+    expect(querySpy).toHaveBeenCalledTimes(1);
+    httpsGetSpy.mockRestore();
 
-    // Rejected invalid publishable key on /auth/v1/health fails cleanly with ok: false
-    const invalidKeyAdapter: ReadOnlyConnectivityAdapter = {
-      queryPostgresVersionAndDb: querySpy,
-      probeAuthHealth: async () => ({
-        reachable: false,
-        status: 401,
-        errorMessage: 'Invalid API key',
-      }),
-    };
-    const invalidKeyResult = await runReadOnlyStagingCheck(synthEnv, invalidKeyAdapter);
-    expect(invalidKeyResult.ok).toBe(false);
-    expect(invalidKeyResult.mode).toBe('auth-health-ping');
-    expect(invalidKeyResult.errors).toContain('Invalid API key');
+    // Also verify default behavior when no custom adapter is supplied makes zero REST/HTTP calls without STAGING_READONLY_DATABASE_URL
+    const defaultNoUrlCheck = await runReadOnlyStagingCheck(synthEnv);
+    expect(defaultNoUrlCheck.ok).toBe(false);
+    expect(defaultNoUrlCheck.mode).toBe('blocked');
+    expect(fetchSpy).not.toHaveBeenCalled();
 
-    // Network failure / DNS error on adapter fails cleanly without throwing secrets
-    const networkFailAdapter: ReadOnlyConnectivityAdapter = {
-      queryPostgresVersionAndDb: querySpy,
-      probeAuthHealth: async () => ({
-        reachable: false,
-        status: 0,
-        errorMessage: 'getaddrinfo ENOTFOUND stgphoenixsynth02.supabase.co',
-      }),
+    // When STAGING_READONLY_DATABASE_URL IS set, adapter failure / PSQL_UNAVAILABLE returns blocked cleanly
+    const psqlFailAdapter: ReadOnlyConnectivityAdapter = {
+      queryPostgresVersionAndDb: async () => {
+        throw new Error('PSQL_UNAVAILABLE: Local psql binary is not installed to execute READ ONLY PostgreSQL query.');
+      },
     };
-    const networkFailResult = await runReadOnlyStagingCheck(synthEnv, networkFailAdapter);
-    expect(networkFailResult.ok).toBe(false);
-    expect(networkFailResult.mode).toBe('auth-health-ping');
-    expect(networkFailResult.errors[0]).toContain('ENOTFOUND');
+    const psqlUnavailableResult = await runReadOnlyStagingCheck(
+      {
+        ...synthEnv,
+        STAGING_READONLY_DATABASE_URL: 'postgresql://ro_user:pw@db.stgphoenixsynth02.supabase.co:5432/postgres',
+      },
+      psqlFailAdapter
+    );
+    expect(psqlUnavailableResult.ok).toBe(false);
+    expect(psqlUnavailableResult.mode).toBe('blocked');
+    expect(psqlUnavailableResult.limitation).toContain('PSQL_UNAVAILABLE');
+
+    const dbQueryErrAdapter: ReadOnlyConnectivityAdapter = {
+      queryPostgresVersionAndDb: async () => {
+        throw new Error('PostgreSQL read-only query failed cleanly (details redacted).');
+      },
+    };
+    const dbErrResult = await runReadOnlyStagingCheck(
+      {
+        ...synthEnv,
+        STAGING_READONLY_DATABASE_URL: 'postgresql://ro_user:pw@db.stgphoenixsynth02.supabase.co:5432/postgres',
+      },
+      dbQueryErrAdapter
+    );
+    expect(dbErrResult.ok).toBe(false);
+    expect(dbErrResult.mode).toBe('blocked');
+    expect(dbErrResult.errors).toContain('PostgreSQL read-only query failed cleanly (details redacted).');
 
     vi.unstubAllGlobals();
-  });
-
-  it('createDefaultReadOnlyAdapter().probeAuthHealth handles 200 GoTrue, HTTP 401/500 errors, and network/timeout failures safely', async () => {
-    const adapter = createDefaultReadOnlyAdapter();
-    const synthUrl = 'https://stgphoenixsynth02.supabase.co';
-    const synthAnon = 'sb_publishable_synth_anon_key_12345678901234';
-
-    const mockHttpGet = (
-      behavior:
-        | { kind: 'response'; statusCode: number; body: string }
-        | { kind: 'error'; message: string }
-        | { kind: 'timeout' }
-    ) =>
-      vi.spyOn(https, 'get').mockImplementation(((
-        url: string | URL,
-        options: https.RequestOptions,
-        cb?: (res: EventEmitter & { statusCode?: number }) => void
-      ) => {
-        expect(String(url)).toBe(`${synthUrl}/auth/v1/health`);
-        expect((options.headers as Record<string, string>)?.apikey).toBe(synthAnon);
-
-        const req = new EventEmitter() as EventEmitter & {
-          destroy: (err?: Error) => void;
-        };
-        req.destroy = (err?: Error) => {
-          queueMicrotask(() => {
-            if (err) req.emit('error', err);
-          });
-        };
-
-        queueMicrotask(() => {
-          if (behavior.kind === 'error') {
-            req.emit('error', new Error(behavior.message));
-            return;
-          }
-          if (behavior.kind === 'timeout') {
-            req.emit('timeout');
-            return;
-          }
-          const res = new EventEmitter() as EventEmitter & { statusCode?: number };
-          res.statusCode = behavior.statusCode;
-          cb?.(res);
-          res.emit('data', behavior.body);
-          res.emit('end');
-        });
-
-        return req as unknown as ReturnType<typeof https.get>;
-      }) as unknown as typeof https.get);
-
-    // 1. Successful HTTP 200 GoTrue health JSON
-    const spy200 = mockHttpGet({
-      kind: 'response',
-      statusCode: 200,
-      body: JSON.stringify({
-        version: 'v2.200.0',
-        name: 'GoTrue',
-        description: 'GoTrue API',
-      }),
-    });
-    const okRes = await adapter.probeAuthHealth!(synthUrl, synthAnon);
-    expect(okRes).toEqual({
-      reachable: true,
-      status: 200,
-      serviceName: 'GoTrue',
-      version: 'v2.200.0',
-    });
-    spy200.mockRestore();
-
-    // 2. HTTP error (401 Invalid API key & 503 non-JSON)
-    const spy401 = mockHttpGet({
-      kind: 'response',
-      statusCode: 401,
-      body: JSON.stringify({ message: 'Invalid API key' }),
-    });
-    const err401 = await adapter.probeAuthHealth!(synthUrl, synthAnon);
-    expect(err401).toEqual({
-      reachable: false,
-      status: 401,
-      errorMessage: 'Invalid API key',
-    });
-    spy401.mockRestore();
-
-    const spy503 = mockHttpGet({
-      kind: 'response',
-      statusCode: 503,
-      body: 'Service Unavailable',
-    });
-    const err503 = await adapter.probeAuthHealth!(synthUrl, synthAnon);
-    expect(err503.reachable).toBe(false);
-    expect(err503.status).toBe(503);
-    expect(err503.errorMessage).toContain('HTTP 503');
-    spy503.mockRestore();
-
-    // 3. Network error & socket timeout retry handling
-    const spyNetErr = mockHttpGet({
-      kind: 'error',
-      message: 'getaddrinfo ENOTFOUND stgphoenixsynth02.supabase.co',
-    });
-    const netErr = await adapter.probeAuthHealth!(synthUrl, synthAnon);
-    expect(netErr).toEqual({
-      reachable: false,
-      status: 0,
-      errorMessage: 'getaddrinfo ENOTFOUND stgphoenixsynth02.supabase.co',
-    });
-    expect(spyNetErr).toHaveBeenCalledTimes(2);
-    spyNetErr.mockRestore();
-
-    const spyTimeout = mockHttpGet({ kind: 'timeout' });
-    const timeoutErr = await adapter.probeAuthHealth!(synthUrl, synthAnon);
-    expect(timeoutErr).toEqual({
-      reachable: false,
-      status: 0,
-      errorMessage: 'CONNECT_TIMEOUT',
-    });
-    expect(spyTimeout).toHaveBeenCalledTimes(2);
-    spyTimeout.mockRestore();
   });
 });

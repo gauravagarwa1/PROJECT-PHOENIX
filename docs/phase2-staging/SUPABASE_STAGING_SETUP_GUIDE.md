@@ -77,7 +77,7 @@ For Next.js staging runs, also generate fresh staging values for:
    ```bash
    npx tsx docs/phase2-review-sql/scripts/staging-preflight.ts --env-file .env.staging
    ```
-2. Run the read-only staging check (`psql` `SELECT version(), current_database()` with `STAGING_READONLY_DATABASE_URL`, or Supabase Auth `/auth/v1/health` ping with only the publishable key):
+2. Run the strictly read-only PostgreSQL connectivity check (requires `STAGING_READONLY_DATABASE_URL` + `psql` to query `version()` & `current_database()` inside `BEGIN TRANSACTION READ ONLY;`; otherwise returns `blocked` without making REST OpenAPI calls):
    ```bash
    npx tsx docs/phase2-review-sql/scripts/staging-connectivity-check.ts --env-file .env.staging
    ```

@@ -52,7 +52,7 @@ All `13` staging/production separation scenarios (plus backfill dry-run/idempote
      ```bash
      npx tsx docs/phase2-review-sql/scripts/staging-connectivity-check.ts --env-file .env.staging
      ```
-   - If `STAGING_READONLY_DATABASE_URL` is omitted, the script uses **only** `NEXT_PUBLIC_SUPABASE_ANON_KEY` (`GET /auth/v1/health` service health ping — **never** `SUPABASE_SERVICE_ROLE_KEY`, avoiding `/rest/v1/` OpenAPI root which requires secret keys, and running **zero** data table queries) while explicitly documenting that PostgreSQL SQL `version()` verification still requires `STAGING_READONLY_DATABASE_URL` + `psql`.
+   - If `STAGING_READONLY_DATABASE_URL` is omitted, the script returns a clear `mode: "blocked"` result explaining that `STAGING_READONLY_DATABASE_URL` is required, and makes **zero** REST OpenAPI (`/rest/v1/`) or HTTP fallback requests (publishable keys cannot authenticate `/rest/v1/` OpenAPI root, and no unverified HTTP endpoint is substituted).
 
 ---
 
