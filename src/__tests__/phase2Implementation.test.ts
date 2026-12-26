@@ -382,6 +382,8 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
     // Ensure verify_dob NEVER trusts pre-existing GUCs or falls back to aggregate_id (student UUID)
     expect(m4).not.toContain("COALESCE(v_row.payload->>'actor_account_id', v_row.aggregate_id)");
     expect(m4).toContain("'OUTBOX_DOB_VERIFIED'");
+    // Views run as view owner, so company isolation must check auth.uid() IS NULL + session role, never raw current_user owner
+    expect(m4).toContain("COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')");
   });
 });
 

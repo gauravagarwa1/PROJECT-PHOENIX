@@ -23,6 +23,21 @@ cleanup() {
     docker compose -f "${SCRIPT_DIR}/docker-compose.postgres17.yml" down -v >/dev/null 2>&1 || true
   fi
 }
+
+on_error() {
+  local line="$1"
+  local last_log
+  last_log="$(ls -1t "${LOG_DIR}"/*.log 2>/dev/null | head -n 1 || true)"
+  if [ -n "${last_log}" ] && [ -f "${last_log}" ]; then
+    local msg
+    msg="$(tail -n 25 "${last_log}" | tr '\n' ' ' | cut -c1-900)"
+    echo "::error title=PG17 Failure (line ${line} - $(basename "${last_log}"))::${msg}"
+  else
+    echo "::error title=PG17 Failure (line ${line})::Command exited non-zero"
+  fi
+}
+
+trap 'on_error $LINENO' ERR
 trap cleanup EXIT
 
 if [ "$USE_DOCKER" -eq 1 ]; then

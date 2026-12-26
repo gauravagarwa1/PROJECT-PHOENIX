@@ -602,8 +602,10 @@ SELECT
 FROM public.applications app
 JOIN public.students s ON s.id = app.candidate_id
 LEFT JOIN public.public_candidate_profiles pcp ON pcp.student_id = s.id
-WHERE public.phoenix_is_service_server()
-   OR public.phoenix_is_migration_runner()
+WHERE (
+    (SELECT auth.uid()) IS NULL
+    AND COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')
+  )
    OR EXISTS (
      SELECT 1 FROM public.recruiters r
      JOIN public.accounts a ON a.id = r.account_id
@@ -731,8 +733,10 @@ FROM public.interviews iv
 JOIN public.applications app ON app.id = iv.application_id AND app.company_id = iv.company_id
 JOIN public.students s ON s.id = app.candidate_id
 LEFT JOIN public.public_candidate_profiles pcp ON pcp.student_id = s.id
-WHERE public.phoenix_is_service_server()
-   OR public.phoenix_is_migration_runner()
+WHERE (
+    (SELECT auth.uid()) IS NULL
+    AND COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')
+  )
    OR EXISTS (
      SELECT 1 FROM public.recruiters r
      JOIN public.accounts a ON a.id = r.account_id
