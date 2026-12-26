@@ -24,6 +24,15 @@ $$;
 
 GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role, supabase_admin;
 
+-- Mirror Supabase default privileges so objects created by postgres in M1..M4
+-- grant service_role access automatically while anon/authenticated remain revoked until granted.
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT ALL ON SEQUENCES TO service_role;
+ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public
+  GRANT EXECUTE ON FUNCTIONS TO service_role;
+
 CREATE SCHEMA IF NOT EXISTS auth;
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role, supabase_admin;
 
@@ -117,3 +126,6 @@ ON CONFLICT (id) DO NOTHING;
 INSERT INTO public.audit_logs (id, actor_user_id, actor_role, action, target_type, target_id)
 VALUES ('audit-v1-seed-1', 'system', 'admin', 'SEED_V1', 'phoenix_state', 'main')
 ON CONFLICT (id) DO NOTHING;
+
+GRANT ALL ON ALL TABLES IN SCHEMA public TO service_role;
+GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO service_role;

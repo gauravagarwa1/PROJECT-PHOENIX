@@ -252,6 +252,19 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 4e: Company B recruiter saw Company A applications';
   END IF;
 
+  v_blocked := false;
+  BEGIN
+    PERFORM * FROM public.applications;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  -- Note: authenticated has GRANT SELECT on applications ONLY for student-owned rows via RLS;
+  -- confirm recruiter sees 0 direct rows while view exposes redacted company rows.
+  SELECT count(*) INTO v_count FROM public.applications;
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 4f: recruiter was able to read % raw rows directly from public.applications', v_count;
+  END IF;
+
   -- Recruiter A reads visible application before consent withdrawal
   PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
   SELECT status, visible_application_id, submitted_month
@@ -263,10 +276,20 @@ BEGIN
   END IF;
 
   -- =========================================================================
-  -- TEST 14 (Client side): Audit-context GUC spoofing by authenticated user
+  -- TEST 14 (Client side): Audit-context GUC spoofing by authenticated & anon
   -- =========================================================================
   PERFORM set_config('app.actor_account_id', v_acc_admin_a::text, true);
   PERFORM set_config('app.audit_reason', 'Forged client GUC attempt', true);
+  v_blocked := false;
+  BEGIN
+    PERFORM public.phoenix_has_audit_context();
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 14a-pre: authenticated unexpectedly had EXECUTE on phoenix_has_audit_context()!';
+  END IF;
+
   v_blocked := false;
   BEGIN
     UPDATE public.certificates SET revoked_at = now(), revocation_reason = 'Forged client revoke' WHERE id = v_cert_a;
@@ -277,8 +300,21 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 14a: authenticated user bypassed certificate protection using spoofed GUCs!';
   END IF;
 
+  -- Confirm anon has zero access to redacted views and core tables
+  RESET ROLE;
+  SET LOCAL ROLE anon;
+  v_blocked := false;
+  BEGIN
+    PERFORM count(*) FROM public.recruiter_application_views;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 2d: anon unexpectedly had SELECT on recruiter_application_views';
+  END IF;
+
   -- =========================================================================
-  -- Switch to service_role for RPC, privacy withdrawal & audit-context tests
+  -- Switch to service_role (ALWAYS RESET ROLE first when leaving another role)
   -- =========================================================================
   RESET ROLE;
   SET LOCAL ROLE service_role;
@@ -289,6 +325,7 @@ BEGIN
   PERFORM public.withdraw_recruiter_consent_atomic(v_stu_adult, v_acc_stu_adult, 'hash-ip', 'Student withdrew consent');
 
   -- Verify recruiter A now sees redacted 'Consent Withdrawn' + NULL submitted_month / IDs / timestamps
+  RESET ROLE;
   SET LOCAL ROLE authenticated;
   PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
   SELECT status, visible_application_id, visible_candidate_id, visible_created_at, submitted_month
@@ -354,23 +391,30 @@ BEGIN
   -- =========================================================================
   -- TEST 7, 8, 9, 10, 11: Outbox causal order, lease tokens, same-PID fencing, snapshot_sync & DLQ auth
   -- =========================================================================
-  -- Clear initial consent outbox item or run sequence cleanly for a student outbox stream
+  -- Drain the Test 5 withdraw_consent outbox item first so v_stu_minor queue starts isolated
+  FOR v_outbox_row IN SELECT * FROM public.claim_outbox_batch('worker-bootstrap', 10) LOOP
+    v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-bootstrap', v_outbox_row.lease_token);
+    IF v_tx_res <> 'processed' THEN
+      RAISE EXCEPTION 'FAIL Test 7-pre: failed draining initial withdraw_consent event: %', v_tx_res;
+    END IF;
+  END LOOP;
+
   INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
   VALUES
     (gen_random_uuid(), 'pg17-dup-v1', 'student', v_stu_minor::text, 1, 'upsert', jsonb_build_object('bio', 'v1')),
     (gen_random_uuid(), 'pg17-missing-v3', 'student', v_stu_minor::text, 3, 'upsert', jsonb_build_object('bio', 'v3')),
     (gen_random_uuid(), 'pg17-snap-1', 'phoenix_state', 'standby_global', 1, 'snapshot_sync', '{}'::jsonb);
 
-  -- Claim first batch as worker PID-100-A
-  SELECT * INTO v_outbox_row FROM public.claim_outbox_batch('pid-100', 1) LIMIT 1;
+  -- Claim first batch as worker-pid-100 (>= 8 chars required by claim_outbox_batch)
+  SELECT * INTO v_outbox_row FROM public.claim_outbox_batch('worker-pid-100', 1) LIMIT 1;
   IF v_outbox_row.lease_token IS NULL THEN
     RAISE EXCEPTION 'FAIL Test 7a: claim_outbox_batch did not assign CSPRNG lease_token';
   END IF;
 
-  -- Stale / wrong lease token from identical worker name ('pid-100') MUST fail with 42501
+  -- Stale / wrong lease token from identical worker name ('worker-pid-100') MUST fail with 42501
   v_blocked := false;
   BEGIN
-    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', gen_random_uuid());
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', gen_random_uuid());
   EXCEPTION WHEN sqlstate '42501' THEN
     v_blocked := true;
   END;
@@ -379,18 +423,18 @@ BEGIN
   END IF;
 
   -- Legitimate lease succeeds
-  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   IF v_tx_res <> 'processed' THEN
     RAISE EXCEPTION 'FAIL Test 7b: expected processed, got %', v_tx_res;
   END IF;
 
   -- Missing predecessor v3 (checkpoint is at 1, expected 2) MUST fail P0001
   SELECT id INTO v_ev_missing FROM public.migration_sync_outbox WHERE idempotency_key = 'pg17-missing-v3';
-  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_missing;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'worker-pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_missing;
   SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_missing;
   v_blocked := false;
   BEGIN
-    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   EXCEPTION WHEN sqlstate 'P0001' THEN
     v_blocked := true;
   END;
@@ -400,7 +444,7 @@ BEGIN
 
   -- Mark missing-version event failed 10x -> dead_letter, verify ordinary admin denied & platform admin succeeds
   UPDATE public.migration_sync_outbox SET attempt_count = 9 WHERE id = v_ev_missing;
-  PERFORM public.mark_outbox_event_result(v_ev_missing, 'pid-100', v_outbox_row.lease_token, false, 'Missing v2 predecessor');
+  PERFORM public.mark_outbox_event_result(v_ev_missing, 'worker-pid-100', v_outbox_row.lease_token, false, 'Missing v2 predecessor');
   v_ev_dlq := v_ev_missing;
 
   v_blocked := false;
@@ -419,53 +463,74 @@ BEGIN
   INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
   VALUES (gen_random_uuid(), 'pg17-dup-recheck', 'student', v_stu_minor::text, 1, 'upsert', jsonb_build_object('bio', 'dup'))
   RETURNING id INTO v_ev_dup;
-  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dup;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'worker-pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dup;
   SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dup;
-  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   IF v_tx_res <> 'skipped_stale_or_duplicate' THEN
     RAISE EXCEPTION 'FAIL Test 9b: duplicate aggregate version returned % instead of skipped_stale_or_duplicate', v_tx_res;
   END IF;
 
   -- Actual snapshot_sync standby write verifies real phoenix_state_standby persistence
   SELECT id INTO v_ev_snap FROM public.migration_sync_outbox WHERE idempotency_key = 'pg17-snap-1';
-  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_snap;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'worker-pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_snap;
   SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_snap;
-  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   SELECT count(*) INTO v_count FROM public.phoenix_state_standby WHERE id = 'main' AND source_version = 1;
   IF v_tx_res <> 'processed' OR v_count <> 1 THEN
     RAISE EXCEPTION 'FAIL Test 10: snapshot_sync did not write real row to phoenix_state_standby';
   END IF;
 
   -- =========================================================================
-  -- TEST 14b/14c: Server-side Audit-Context spoofing & outbox verify_dob security
+  -- TEST 14b/14c/14d: Server-side Audit-Context spoofing & verified outbox verify_dob
   -- =========================================================================
-  -- Forged / inactive / bogus actor_account_id GUC must be REJECTED by phoenix_has_audit_context()
   PERFORM set_config('app.actor_account_id', v_acc_inactive::text, true);
   PERFORM set_config('app.audit_reason', 'Inactive actor bypass check', true);
   IF public.phoenix_has_audit_context() THEN
     RAISE EXCEPTION 'FAIL Test 14b: inactive account passed phoenix_has_audit_context()!';
   END IF;
 
-  -- verify_dob outbox MUST reject student/non-admin/forged actor_account_id even if session GUC pre-set
+  -- Non-UUID actor_account_id or short reason must fail
+  PERFORM set_config('app.actor_account_id', 'not-a-uuid', true);
+  PERFORM set_config('app.audit_reason', 'Valid reason text', true);
+  IF public.phoenix_has_audit_context() THEN
+    RAISE EXCEPTION 'FAIL Test 14b2: malformed UUID passed phoenix_has_audit_context()!';
+  END IF;
+
+  -- verify_dob outbox MUST reject cross-tenant admin even when session GUC is pre-set
   PERFORM set_config('app.actor_account_id', v_acc_admin_a::text, true);
   PERFORM set_config('app.audit_reason', 'Pre-set stale GUC on session', true);
   INSERT INTO public.migration_sync_outbox (id, idempotency_key, aggregate_type, aggregate_id, aggregate_version, operation, payload)
   VALUES (
     gen_random_uuid(), 'pg17-forged-dob', 'student', v_stu_b::text, 1, 'verify_dob',
-    jsonb_build_object('actor_account_id', v_acc_admin_a, 'dob_verified', true) -- Inst A admin trying to verify Inst B student!
+    jsonb_build_object('actor_account_id', v_acc_admin_a, 'dob_verified', true)
   )
   RETURNING id INTO v_ev_dob;
-  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dob;
+  UPDATE public.migration_sync_outbox SET status = 'processing', locked_by = 'worker-pid-100', locked_at = now(), lease_token = gen_random_uuid() WHERE id = v_ev_dob;
   SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dob;
 
   v_blocked := false;
   BEGIN
-    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'pid-100', v_outbox_row.lease_token);
+    PERFORM public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
   EXCEPTION WHEN sqlstate '42501' THEN
     v_blocked := true;
   END;
   IF NOT v_blocked THEN
     RAISE EXCEPTION 'FAIL Test 14c: cross-institution admin verify_dob succeeded via pre-set session GUC!';
+  END IF;
+
+  -- Clear failed event status before verifying valid same-institution admin verify_dob (v2 after marking v1 processed/reassigned)
+  UPDATE public.migration_sync_outbox
+  SET status = 'processing',
+      locked_by = 'worker-pid-100',
+      locked_at = now(),
+      lease_token = gen_random_uuid(),
+      payload = jsonb_build_object('actor_account_id', v_acc_admin_b, 'audit_reason', 'Verified Inst B DOB document', 'dob_verified', true)
+  WHERE id = v_ev_dob;
+  SELECT * INTO v_outbox_row FROM public.migration_sync_outbox WHERE id = v_ev_dob;
+  v_tx_res := public.apply_outbox_event_atomic(v_outbox_row.id, 'worker-pid-100', v_outbox_row.lease_token);
+  SELECT count(*) INTO v_count FROM public.audit_logs WHERE action = 'OUTBOX_DOB_VERIFIED' AND actor_account_id = v_acc_admin_b AND target_id = v_stu_b::text;
+  IF v_tx_res <> 'processed' OR v_count <> 1 THEN
+    RAISE EXCEPTION 'FAIL Test 14d: authorized same-institution verify_dob did not persist OUTBOX_DOB_VERIFIED audit log';
   END IF;
 
   -- =========================================================================

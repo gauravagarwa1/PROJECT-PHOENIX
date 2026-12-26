@@ -49,19 +49,20 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
 
-  # Parallel concurrency tests (guardian invite race & rate-limit race)
-  $RaceHashBytes = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("PG17-RACE-INVITE"))
+  # Parallel Test A: Two-session guardian invite redemption race
+  # Exact signature: (p_email, p_full_name, p_password_hash, p_student_email, p_invite_code_hash, p_phone)
+  $RaceHashBytes = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("PG17-RACE-INVITE-" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))
   $RaceHash = ($RaceHashBytes | ForEach-Object { $_.ToString("x2") }) -join ""
 
-  $InsertInviteSql = "INSERT INTO public.guardian_invites (institution_id, student_id, code_hash, invited_parent_email, expires_at, issued_by_account_id) VALUES ('11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666601', '$RaceHash', 'race@parent.in', now() + interval '1 day', '44444444-4444-4444-8444-444444444407');"
+  $InsertInviteSql = "INSERT INTO public.guardian_invites (institution_id, student_id, code_hash, invited_parent_email, expires_at, issued_by_account_id) VALUES ('11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666601', '$RaceHash', '*', now() + interval '1 day', '44444444-4444-4444-8444-444444444407');"
   if ($UseDocker) {
     docker compose -f $ComposeFile exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $InsertInviteSql
   } else {
     psql $PgUrl -v ON_ERROR_STOP=1 -c $InsertInviteSql
   }
 
-  $Sql1 = "SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('Parent One', 'race@parent.in', 'hash1', 'adult.a@alpha.edu', '$RaceHash', NULL);"
-  $Sql2 = "SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('Parent Two', 'race@parent.in', 'hash2', 'adult.a@alpha.edu', '$RaceHash', NULL);"
+  $Sql1 = "BEGIN; SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('parent.race.one@example.in', 'Priya Sharma', 'scrypt`$race1`$0123456789abcdef0123456789abcdef', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100001'); COMMIT;"
+  $Sql2 = "BEGIN; SET LOCAL ROLE service_role; SELECT public.register_verified_parent_atomic('parent.race.two@example.in', 'Rohan Verma', 'scrypt`$race2`$fedcba9876543210fedcba9876543210', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100002'); COMMIT;"
 
   $Job1 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $s } else { psql $d -v ON_ERROR_STOP=1 -c $s }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql1, $PgUrl
   $Job2 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $s } else { psql $d -v ON_ERROR_STOP=1 -c $s }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql2, $PgUrl
@@ -74,7 +75,35 @@ try {
     throw "Expected exactly 1 concurrent guardian invite winner, got $Winners"
   }
 
-  Write-Host "[PG17] All SQL migration, security, privacy, and concurrency checks passed."
+  # Parallel Test B: Two-session concurrent rate-limit race (limit=5, 8 total concurrent calls)
+  $RlBucket = "pg17-concurrent-rl-" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+  $RlWorker = {
+    param($u, $c, $d, $bucket)
+    $rows = @()
+    for ($i = 0; $i -lt 4; $i++) {
+      $sql = "BEGIN; SET LOCAL ROLE service_role; SELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null') FROM (SELECT public.check_and_record_rate_limit('$bucket', 5, 300, 300) AS res) q; COMMIT;"
+      if ($u) {
+        $rows += (docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -At -c $sql)
+      } else {
+        $rows += (psql $d -v ON_ERROR_STOP=1 -At -c $sql)
+      }
+    }
+    return $rows
+  }
+
+  $RlJob1 = Start-Job -ScriptBlock $RlWorker -ArgumentList $UseDocker, $ComposeFile, $PgUrl, $RlBucket
+  $RlJob2 = Start-Job -ScriptBlock $RlWorker -ArgumentList $UseDocker, $ComposeFile, $PgUrl, $RlBucket
+  Wait-Job $RlJob1, $RlJob2 | Out-Null
+  $RlOutputs = @((Receive-Job $RlJob1), (Receive-Job $RlJob2))
+  Remove-Job $RlJob1, $RlJob2
+
+  $AllowedCount = ($RlOutputs | Where-Object { $_ -like "true|*" }).Count
+  $BlockedCount = ($RlOutputs | Where-Object { $_ -like "false|*" }).Count
+  if ($AllowedCount -ne 5 -or $BlockedCount -ne 3) {
+    throw "Expected allowed=5 and blocked=3 across 8 concurrent rate-limit calls, got allowed=$AllowedCount blocked=$BlockedCount"
+  }
+
+  Write-Host "[PG17] All SQL migration, security, privacy, invite-race & rate-limit-race checks passed."
 }
 finally {
   if ($UseDocker) {

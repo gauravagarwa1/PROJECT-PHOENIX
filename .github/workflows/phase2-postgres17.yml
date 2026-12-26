@@ -1,0 +1,64 @@
+name: Phase 2 PostgreSQL 17 Integration
+
+on:
+  push:
+    branches:
+      - phoenix-improvement
+  pull_request:
+    branches:
+      - phoenix-improvement
+
+concurrency:
+  group: phase2-pg17-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  postgres17-integration:
+    name: M1-M4 Schema, RLS, Privacy & Concurrency (PostgreSQL 17.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: phoenix_test_password
+          POSTGRES_DB: phoenix_test
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d phoenix_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17 || sudo apt-get install -y postgresql-client
+
+      - name: Verify disposable PostgreSQL 17.12 server version
+        env:
+          PHOENIX_PG_TEST_URL: postgresql://postgres:phoenix_test_password@127.0.0.1:55432/phoenix_test
+        run: |
+          psql "$PHOENIX_PG_TEST_URL" -v ON_ERROR_STOP=1 -c "SELECT version();"
+
+      - name: Run M1-M4 migrations, RLS, privacy & concurrency tests
+        env:
+          PHOENIX_PG_TEST_URL: postgresql://postgres:phoenix_test_password@127.0.0.1:55432/phoenix_test
+          PG17_LOG_DIR: ${{ runner.temp }}/pg17-logs
+        run: |
+          chmod +x docs/phase2-review-sql/postgres-integration/run-pg17-tests.sh
+          bash docs/phase2-review-sql/postgres-integration/run-pg17-tests.sh
+
+      - name: Upload PostgreSQL 17 test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phase2-postgres17-logs
+          path: ${{ runner.temp }}/pg17-logs/
+          retention-days: 14
