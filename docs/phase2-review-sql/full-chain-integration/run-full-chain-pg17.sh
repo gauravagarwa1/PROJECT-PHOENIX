@@ -37,7 +37,7 @@ node --version
 node -e "console.log('Sucrase register:', require.resolve('sucrase/register'))"
 
 echo "[FULL-CHAIN] Generating canonical application server seed (never print payload)"
-node -r sucrase/register "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}" 2>&1 | tee "${LOG_DIR}/seed-generation.log"
+TS_NODE_PROJECT="${SCRIPT_DIR}/tsconfig.seed.json" node -r tsconfig-paths/register -r sucrase/register "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}" 2>&1 | tee "${LOG_DIR}/seed-generation.log"
 node -e "const d=require(process.argv[1]); if(d.revision!==1) process.exit(1)" "${SEED_FILE}"
 
 # Keep the potentially large seed out of argv/environment; pass it through a
