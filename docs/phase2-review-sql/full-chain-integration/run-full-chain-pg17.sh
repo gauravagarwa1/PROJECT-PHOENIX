@@ -50,8 +50,8 @@ node -e '
   const q = String.fromCharCode(39);
   const escaped = seed.split(q).join(q + q);
   const sql =
-    "INSERT INTO public.phoenix_state (id, revision, payload, updated_at)\\n" +
-    "VALUES (" + q + "main" + q + ", 1, " + q + escaped + q + "::jsonb, now());\\n";
+    "INSERT INTO public.phoenix_state (id, revision, payload, updated_at)\n" +
+    "VALUES (" + q + "main" + q + ", 1, " + q + escaped + q + "::jsonb, now());\n";
   fs.writeFileSync(process.argv[2], sql, { encoding: "utf8", mode: 0o600 });
 ' "${SEED_FILE}" "${SEED_SQL}"
 run_psql < "${SEED_SQL}" > "${LOG_DIR}/02-seed-bootstrap.log" 2>&1
