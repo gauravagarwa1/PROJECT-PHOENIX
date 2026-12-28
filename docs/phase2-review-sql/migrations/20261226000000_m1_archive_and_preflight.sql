@@ -147,7 +147,8 @@ DECLARE
     'student_portfolios',
     'certificates',
     'interviews',
-    'notifications'
+    'notifications',
+    'mentorship_requests'
   ];
 BEGIN
   SELECT count(*) INTO v_main_count FROM public.phoenix_state WHERE id = 'main';
