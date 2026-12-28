@@ -54,7 +54,8 @@ DECLARE
     'student_portfolios',
     'certificates',
     'interviews',
-    'notifications'
+    'notifications',
+    'mentorship_requests'
   ];
 BEGIN
   SELECT EXISTS (
