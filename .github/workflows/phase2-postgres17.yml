@@ -97,7 +97,7 @@ jobs:
         run: npm ci
 
       - name: Install pinned TypeScript seed runner (CI only)
-        run: npm install --no-save --package-lock=false sucrase@3.35.0
+        run: npm install --no-save --package-lock=false sucrase@3.35.0 tsconfig-paths@4.2.0
 
       - name: Install PostgreSQL client
         run: |
