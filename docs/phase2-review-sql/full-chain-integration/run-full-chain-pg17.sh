@@ -33,7 +33,7 @@ for file in \
 done
 
 echo "[FULL-CHAIN] Generating canonical application server seed (never print payload)"
-npx --yes tsx@4.19.2 "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}"
+npm exec --yes --package=tsx@4.19.2 -- tsx "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}"
 node -e "const d=require(process.argv[1]); if(d.revision!==1) process.exit(1)" "${SEED_FILE}"
 
 SEED_JSON="$(cat "${SEED_FILE}")"
