@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+SCRIPT_DIR="${ROOT}/docs/phase2-review-sql/full-chain-integration"
+MIGRATIONS="${ROOT}/supabase/migrations"
+REVIEW_MIGRATIONS="${ROOT}/docs/phase2-review-sql/migrations"
+LOG_DIR="${PG17_FULL_CHAIN_LOG_DIR:-/tmp/phoenix-pg17-full-chain}"
+mkdir -p "${LOG_DIR}"
+: "${PHOENIX_PG_TEST_URL:?PHOENIX_PG_TEST_URL is required}"
+if printf '%s' "${PHOENIX_PG_TEST_URL}" | grep -qiE 'supabase\.(co|com)|pooler\.|fiqfszrqwyjngkolcdoy'; then
+  echo "REFUSED: full-chain test URL must never point to Supabase or a remote host."; exit 3
+fi
+if ! printf '%s' "${PHOENIX_PG_TEST_URL}" | grep -qiE '^postgres(ql)?://[^/@]+@(127\.0\.0\.1|localhost)(:[0-9]+)?/'; then
+  echo "REFUSED: full-chain test URL must target localhost."; exit 3
+fi
+run_psql() { psql "${PHOENIX_PG_TEST_URL}" -X -v ON_ERROR_STOP=1 "$@"; }
+
+echo "[FULL-CHAIN] PostgreSQL version" | tee "${LOG_DIR}/00-version.log"
+run_psql -At -c "SELECT version();" | tee -a "${LOG_DIR}/00-version.log"
+run_psql < "${SCRIPT_DIR}/00_supabase_compatibility.sql" 2>&1 | tee "${LOG_DIR}/01-compatibility.log"
+
+for file in \
+  20261204000000_phoenix_schema.sql \
+  20261204010000_phoenix_relational_schema.sql \
+  20261204020000_phoenix_fk_indexes_and_policies.sql \
+  20261204030000_phoenix_phase1_hardening_review.sql \
+  20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql; do
+  echo "[FULL-CHAIN] Applying historical migration: $file"
+  run_psql < "${MIGRATIONS}/$file" 2>&1 | tee "${LOG_DIR}/historical-${file}.log"
+done
+
+echo "[FULL-CHAIN] Generating canonical application server seed (never print payload)"
+SEED_FILE="${LOG_DIR}/canonical-server-seed.json"
+npx --yes tsx@4.19.2 "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}"
+node -e "const d=require(process.argv[1]); if(d.revision!==1) process.exit(1)" "${SEED_FILE}"
+
+SEED_JSON="$(cat "${SEED_FILE}")"
+run_psql -v seed_payload="${SEED_JSON}" -c "
+  INSERT INTO public.phoenix_state (id, revision, payload, updated_at)
+  VALUES ('main', 1, :'seed_payload'::jsonb, now());
+" > "${LOG_DIR}/02-seed-bootstrap.log" 2>&1
+unset SEED_JSON
+
+for file in \
+  20261226000000_m1_archive_and_preflight.sql \
+  20261226010000_m2_uuid_schema.sql \
+  20261226020000_m3_grants_triggers_indexes_rls.sql \
+  20261226030000_m4_atomic_rpcs_and_outbox.sql; do
+  echo "[FULL-CHAIN] Applying Phase 2 review migration: $file"
+  run_psql < "${REVIEW_MIGRATIONS}/$file" 2>&1 | tee "${LOG_DIR}/phase2-${file}.log"
+done
+
+echo "[FULL-CHAIN] Running full-chain smoke assertions"
+run_psql < "${SCRIPT_DIR}/10_full_chain_assertions.sql" 2>&1 | tee "${LOG_DIR}/10-assertions.log"
+
+echo "[FULL-CHAIN] SUCCESS"
