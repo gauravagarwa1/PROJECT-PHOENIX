@@ -40,12 +40,21 @@ echo "[FULL-CHAIN] Generating canonical application server seed (never print pay
 node -r sucrase/register "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}" 2>&1 | tee "${LOG_DIR}/seed-generation.log"
 node -e "const d=require(process.argv[1]); if(d.revision!==1) process.exit(1)" "${SEED_FILE}"
 
-SEED_JSON="$(cat "${SEED_FILE}")"
-run_psql -v seed_payload="${SEED_JSON}" -c "
-  INSERT INTO public.phoenix_state (id, revision, payload, updated_at)
-  VALUES ('main', 1, :'seed_payload'::jsonb, now());
-" > "${LOG_DIR}/02-seed-bootstrap.log" 2>&1
-unset SEED_JSON
+# Keep the potentially large seed out of argv/environment; pass it through a
+# private temporary SQL file so Linux ARG_MAX cannot truncate or reject it.
+SEED_SQL="${LOG_DIR}/seed-bootstrap.sql"
+node -e '
+  const fs = require("node:fs");
+  const seed = fs.readFileSync(process.argv[1], "utf8");
+  JSON.parse(seed); // Validate before embedding.
+  const escaped = seed.replace(/\\x27/g, "\\x27\\x27");
+  fs.writeFileSync(process.argv[2],
+    "INSERT INTO public.phoenix_state (id, revision, payload, updated_at)\\n" +
+    "VALUES (\\x27main\\x27, 1, \\x27" + escaped + "\\x27::jsonb, now());\\n",
+    { encoding: "utf8", mode: 0o600 });
+' "${SEED_FILE}" "${SEED_SQL}"
+run_psql < "${SEED_SQL}" > "${LOG_DIR}/02-seed-bootstrap.log" 2>&1
+rm -f "${SEED_SQL}"
 
 # M1-M4 are timestamped before the December 26 04:00 runtime migration.
 for file in \
