@@ -47,11 +47,12 @@ node -e '
   const fs = require("node:fs");
   const seed = fs.readFileSync(process.argv[1], "utf8");
   JSON.parse(seed); // Validate before embedding.
-  const escaped = seed.replace(/\\x27/g, "\\x27\\x27");
-  fs.writeFileSync(process.argv[2],
+  const q = String.fromCharCode(39);
+  const escaped = seed.split(q).join(q + q);
+  const sql =
     "INSERT INTO public.phoenix_state (id, revision, payload, updated_at)\\n" +
-    "VALUES (\\x27main\\x27, 1, \\x27" + escaped + "\\x27::jsonb, now());\\n",
-    { encoding: "utf8", mode: 0o600 });
+    "VALUES (" + q + "main" + q + ", 1, " + q + escaped + q + "::jsonb, now());\\n";
+  fs.writeFileSync(process.argv[2], sql, { encoding: "utf8", mode: 0o600 });
 ' "${SEED_FILE}" "${SEED_SQL}"
 run_psql < "${SEED_SQL}" > "${LOG_DIR}/02-seed-bootstrap.log" 2>&1
 rm -f "${SEED_SQL}"
