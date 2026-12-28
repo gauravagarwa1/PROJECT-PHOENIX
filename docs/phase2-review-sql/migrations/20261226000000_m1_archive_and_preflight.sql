@@ -13,7 +13,7 @@
 -- 2. AFFECTED TABLES & EXISTING DEPENDENCIES
 --    - Reads: public.phoenix_state, public.audit_logs, public.student_profiles,
 --             public.revoked_sessions, public.consent_records
---    - Verifies 0-row precondition on 9 colliding v1 stub tables scheduled for M2 archive
+--    - Verifies 0-row precondition on 11 colliding v1 tables scheduled for M2 archive
 --    - Creates: public.phoenix_state_archive, public.audit_logs_v1_backup
 --
 -- 3. TRANSACTION & FAILURE HANDLING
@@ -22,7 +22,7 @@
 --      (a) `public.phoenix_state` (`id = 'main'`) is missing or > 1 row;
 --      (b) backup `source_revision` or `payload_sha256` fails exact equality with live `phoenix_state`;
 --      (c) backup `audit_logs_v1_backup` count or deterministic digest fails exact parity with `audit_logs`;
---      (d) any of the 9 colliding v1 stub tables holds > 0 rows.
+--      (d) any of the 11 colliding v1 tables holds > 0 rows.
 --
 -- 4. ROLLBACK CONSIDERATIONS
 --    M1 creates additive archive tables only and never alters or drops live tables.
@@ -148,7 +148,8 @@ DECLARE
     'certificates',
     'interviews',
     'notifications',
-    'mentorship_requests'
+    'mentorship_requests',
+    'login_rate_limits'
   ];
 BEGIN
   SELECT count(*) INTO v_main_count FROM public.phoenix_state WHERE id = 'main';
