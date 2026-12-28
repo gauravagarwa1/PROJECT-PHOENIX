@@ -83,3 +83,40 @@ For an existing deployment, never replay the full history over an already-migrat
 4. Only after CI passes, prepare the staging recovery point and request explicit approval for the staging schema rehearsal.
 
 **Current gate:** Phase 2 is at **controlled staging rehearsal preparation**, not live migration execution and not production readiness.
+
+
+## 8. Phase 2A repository inspection — canonical seed and CI gap (2026-12-28)
+
+### Confirmed application bootstrap behavior
+
+The canonical demo/test database factory is `createSeedDatabase()` in `src/data/seedDatabase.ts`. The server-side wrapper `buildSeededDatabase()` in `src/lib/serverDb.ts` calls it, sets the initial revision to 1, normalizes demo accounts, and clears audit/session/guardian/consent records before first persistence.
+
+When Supabase `phoenix_state` has no `id = 'main'` row, `readServerDb()` currently calls `buildSeededDatabase()` and persists it with expected revision 0. This is the application's existing first-boot initialization path. It is a better source of the canonical seed payload than inventing a SQL JSON fixture. The client-side `createClientInitialDatabase()` in `src/lib/emptyDatabase.ts` is deliberately a public curriculum/reference-only skeleton and must NOT be used as the server database seed.
+
+**Important sequencing detail:** the normal first-boot application path must be tested against the exact migration state it will encounter. `writeServerDb()` first tries `write_phoenix_state_if_revision`; if that RPC is absent it has a guarded fallback. The current runtime concurrency migration creates that RPC later in timestamp order. We must verify the fallback path and concurrency behavior on the Phase 1 baseline before relying on it for staging bootstrap. Do not call the app bootstrap against staging until that exact path has passed a disposable integration test.
+
+### Existing CI limitation
+
+The current `.github/workflows/phase2-postgres17.yml` and `00_supabase_test_shim.sql` test M1–M4 against a **hand-built minimal Supabase-like schema and synthetic revision-101 state fixture**. They do not replay the five historical `supabase/migrations/` files, do not use the canonical TypeScript `buildSeededDatabase()` payload, and do not include the later `20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql` migration. Thus the existing M1–M4 CI success is valuable but is not proof that the complete repository migration history works from an empty database.
+
+### Next implementation task
+
+Create a second, separate PostgreSQL 17.12 CI job (retain the current focused M1–M4 job) that:
+
+1. Starts from a clean disposable database and creates only the minimum Supabase role/auth compatibility shim needed by the repository migrations.
+2. Applies all five existing `supabase/migrations/` files in timestamp order.
+3. Exercises the real application seed factory through a safe, deterministic test harness, or generates a fixture from its exported TypeScript factory without copying real secrets or relying on demo credentials. Confirm the expected `phoenix_state` row and required Phase 1 dependency tables exist.
+4. Applies M1, M2, M3, M4 in order, then applies the existing December 26 04:00 runtime concurrency migration.
+5. Runs schema, RLS, grants, RPC, concurrency, backfill precondition, and rollback checks against that complete history.
+6. Uploads logs and records the exact commit and migration checksums.
+
+Keep this as an isolated CI test job first. Do not modify or run the live staging database as part of this implementation step.
+
+### Updated Phase 2A gate
+
+- [x] Identify the canonical server seed factory and distinguish it from the client-safe empty database.
+- [x] Identify the current CI fixture as synthetic rather than a replay of the complete migration history.
+- [ ] Test the exact first-boot seed persistence path on disposable PostgreSQL 17.
+- [ ] Add and pass the complete historical migration-chain CI job.
+- [ ] Review any migration compatibility fixes and rerun all existing CI checks.
+- [ ] Only then prepare a staging backup/recovery point and request explicit staging rehearsal approval.
