@@ -55,7 +55,8 @@ DECLARE
     'certificates',
     'interviews',
     'notifications',
-    'mentorship_requests'
+    'mentorship_requests',
+    'login_rate_limits'
   ];
 BEGIN
   SELECT EXISTS (
