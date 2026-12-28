@@ -1,7 +1,6 @@
 import { writeFile } from "node:fs/promises";
-import { buildSeededDatabase } from "../../../src/lib/serverDb";
-
 async function main(): Promise<void> {
+  const { buildSeededDatabase } = await import("../../../src/lib/serverDb");
   const database = buildSeededDatabase();
   if (database.revision !== 1) {
     throw new Error("Canonical seed revision must start at 1.");
