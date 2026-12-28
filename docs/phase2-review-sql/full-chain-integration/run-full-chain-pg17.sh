@@ -32,13 +32,12 @@ for file in \
   run_psql < "${MIGRATIONS}/$file" 2>&1 | tee "${LOG_DIR}/historical-${file}.log"
 done
 
-echo "[FULL-CHAIN] Checking pinned seed runner (never print payload)"
+echo "[FULL-CHAIN] Checking pinned Sucrase seed runner (never print payload)"
 node --version
-ls -l "${ROOT}/node_modules/tsx/dist/cli.mjs"
-node "${ROOT}/node_modules/tsx/dist/cli.mjs" --version
+node -e "console.log('Sucrase register:', require.resolve('sucrase/register'))"
 
 echo "[FULL-CHAIN] Generating canonical application server seed (never print payload)"
-node "${ROOT}/node_modules/tsx/dist/cli.mjs" --tsconfig "${SCRIPT_DIR}/tsconfig.seed.json" "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}" 2>&1 | tee "${LOG_DIR}/seed-generation.log"
+node -r sucrase/register "${SCRIPT_DIR}/generate-canonical-seed.ts" "${SEED_FILE}" 2>&1 | tee "${LOG_DIR}/seed-generation.log"
 node -e "const d=require(process.argv[1]); if(d.revision!==1) process.exit(1)" "${SEED_FILE}"
 
 SEED_JSON="$(cat "${SEED_FILE}")"
