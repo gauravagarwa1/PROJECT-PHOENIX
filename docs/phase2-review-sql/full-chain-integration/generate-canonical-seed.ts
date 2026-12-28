@@ -1,5 +1,5 @@
 import { writeFile } from "node:fs/promises";
-import { buildSeededDatabase } from "../../src/lib/serverDb";
+import { buildSeededDatabase } from "../../../src/lib/serverDb";
 
 async function main(): Promise<void> {
   const database = buildSeededDatabase();
