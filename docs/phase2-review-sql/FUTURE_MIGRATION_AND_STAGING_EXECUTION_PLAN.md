@@ -120,3 +120,19 @@ Keep this as an isolated CI test job first. Do not modify or run the live stagin
 - [ ] Add and pass the complete historical migration-chain CI job.
 - [ ] Review any migration compatibility fixes and rerun all existing CI checks.
 - [ ] Only then prepare a staging backup/recovery point and request explicit staging rehearsal approval.
+
+
+## 9. Full-chain CI implementation added (2026-12-28)
+
+A separate isolated PostgreSQL 17.12 full-chain CI job has now been added without removing or replacing the existing focused M1–M4 job.
+
+New files:
+- `docs/phase2-review-sql/full-chain-integration/00_supabase_compatibility.sql` — minimum Supabase auth-role/function compatibility only; it intentionally does not create application tables.
+- `docs/phase2-review-sql/full-chain-integration/generate-canonical-seed.ts` — calls the application's actual `buildSeededDatabase()` factory and writes a private temporary JSON fixture; it does not print the payload.
+- `docs/phase2-review-sql/full-chain-integration/10_full_chain_assertions.sql` — smoke assertions for canonical state, archive parity, archived legacy table, normalized tables, atomic RPC, rate-limit RPC, and forced RLS.
+- `docs/phase2-review-sql/full-chain-integration/run-full-chain-pg17.sh` — refuses remote/Supabase database URLs and runs only against localhost.
+- `.github/workflows/phase2-postgres17.yml` — adds a separate `full-history-migration-chain` job on its own disposable PostgreSQL 17.12 service port/database; existing M1–M4 job remains intact.
+
+Commit containing the workflow job: `11348b7b8a545b504d3d20dea8237f23879e3bc1`.
+
+**Verification status:** implementation is committed, but a completed GitHub Actions run has not yet been observed. The job's first execution is the next verification gate. No live Supabase staging or production database was contacted by this CI implementation.
