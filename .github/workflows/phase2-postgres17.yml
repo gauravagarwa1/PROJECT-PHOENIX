@@ -62,3 +62,62 @@ jobs:
           name: phase2-postgres17-logs
           path: ${{ runner.temp }}/pg17-logs/
           retention-days: 14
+
+
+  full-history-migration-chain:
+    name: Full Historical + Phase 2 Migration Chain (PostgreSQL 17.12)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17.12-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: phoenix_test_password
+          POSTGRES_DB: phoenix_full_chain
+        ports:
+          - 55433:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d phoenix_full_chain"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install PostgreSQL client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-17 || sudo apt-get install -y postgresql-client
+
+      - name: Verify isolated PostgreSQL 17.12
+        env:
+          PHOENIX_PG_TEST_URL: postgresql://postgres:phoenix_test_password@127.0.0.1:55433/phoenix_full_chain
+        run: psql "$PHOENIX_PG_TEST_URL" -X -v ON_ERROR_STOP=1 -c "SELECT version();"
+
+      - name: Run full historical migration chain and canonical seed assertions
+        env:
+          PHOENIX_PG_TEST_URL: postgresql://postgres:phoenix_test_password@127.0.0.1:55433/phoenix_full_chain
+          PG17_FULL_CHAIN_LOG_DIR: ${{ runner.temp }}/phoenix-full-chain-logs
+        run: |
+          chmod +x docs/phase2-review-sql/full-chain-integration/run-full-chain-pg17.sh
+          bash docs/phase2-review-sql/full-chain-integration/run-full-chain-pg17.sh
+
+      - name: Upload full-chain PostgreSQL logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: phoenix-full-chain-postgres17-logs
+          path: ${{ runner.temp }}/phoenix-full-chain-logs/
+          retention-days: 14
