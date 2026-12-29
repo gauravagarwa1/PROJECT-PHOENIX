@@ -4,11 +4,9 @@ import { z } from "zod";
 import {
   AuthConfigurationError,
   hashPassword,
-  SESSION_COOKIE_NAME,
-  signSessionToken,
   validatePasswordStrength,
 } from "@/lib/auth";
-import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
+import { appendAuditLog } from "@/lib/authorization";
 import { hashGuardianInviteCode } from "@/lib/guardianInvite";
 import { generateEmailVerificationToken, sendEmailVerificationEmail, EMAIL_VERIFICATION_TTL_MS } from "@/lib/emailVerification";
 import {
