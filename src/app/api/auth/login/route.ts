@@ -172,6 +172,23 @@ export async function POST(req: NextRequest) {
 
     const email = parsed.data.email.trim().toLowerCase();
     const password = parsed.data.password;
+    const account = db.accounts.find((a) => a.email.toLowerCase() === email);
+    const demoMode = isDemoAuthEnabled();
+    const isDemoAccountRecord = Boolean(
+      account &&
+        (account.isDemo || account.email.toLowerCase().endsWith("@phoenix.demo"))
+    );
+
+    // Reject disabled demo accounts before consulting distributed rate-limit storage.
+    // This is a deterministic deployment policy decision and must not become a 503
+    // merely because the rate-limit backend is unavailable.
+    if (isDemoAccountRecord && !isDemoShowcaseServerEnabled()) {
+      return NextResponse.json(
+        { ok: false, error: "Demo accounts are disabled in this deployment." },
+        { status: 403 }
+      );
+    }
+
     const ipRateKey = `${ip}:${email}`;
     const acctRateKey = `acct:${email}`;
     const limit = await checkDistributedLoginRateLimit(ip, email);
@@ -186,20 +203,6 @@ export async function POST(req: NextRequest) {
           status: 429,
           headers: { "Retry-After": String(limit.retryAfterSeconds) },
         }
-      );
-    }
-
-    const account = db.accounts.find((a) => a.email.toLowerCase() === email);
-    const demoMode = isDemoAuthEnabled();
-    const isDemoAccountRecord = Boolean(
-      account &&
-        (account.isDemo || account.email.toLowerCase().endsWith("@phoenix.demo"))
-    );
-
-    if (isDemoAccountRecord && !isDemoShowcaseServerEnabled()) {
-      return NextResponse.json(
-        { ok: false, error: "Demo accounts are disabled in this deployment." },
-        { status: 403 }
       );
     }
 
