@@ -1,17 +1,18 @@
 import { NextResponse } from "next/server";
-import { createSeedDatabase } from "@/data/seedDatabase";
-import { getConfiguredAIProvider } from "@/services/aiEvaluationService";
 import { getPersistenceMode } from "@/lib/serverDb";
 import { checkSupabaseConnection } from "@/lib/supabaseAdmin";
 
 export const dynamic = "force-dynamic";
 
+/**
+ * Public liveness/readiness response.
+ * Detailed persistence, provider, seed and upstream error information must not
+ * be exposed to unauthenticated callers; operational diagnostics belong in
+ * protected monitoring/logging.
+ */
 export async function GET() {
-  const seed = createSeedDatabase();
   const persistenceMode = getPersistenceMode();
-  const aiConfig = getConfiguredAIProvider();
   const supabaseCheck = await checkSupabaseConnection();
-
   const degraded =
     persistenceMode === "unconfigured" ||
     (supabaseCheck.configured && !supabaseCheck.connected);
@@ -19,18 +20,11 @@ export async function GET() {
   return NextResponse.json(
     {
       status: degraded ? "degraded" : "ok",
-      runtime: "dynamic-nextjs-server",
-      persistenceBackend: persistenceMode,
-      supabaseConfigured: supabaseCheck.configured,
-      supabaseConnected: supabaseCheck.connected,
-      ...(supabaseCheck.error ? { supabaseError: supabaseCheck.error } : {}),
-      aiEngineMode: aiConfig.provider === "fallback" ? "deterministic_fallback" : "live_ai",
-      aiProvider: aiConfig.provider,
       timestamp: new Date().toISOString(),
-      seededProjects: seed.projects.length,
-      seededStudents: seed.students.length,
-      seededCareers: seed.careers.length,
     },
-    { status: degraded ? 503 : 200 }
+    {
+      status: degraded ? 503 : 200,
+      headers: { "Cache-Control": "no-store" },
+    }
   );
 }
