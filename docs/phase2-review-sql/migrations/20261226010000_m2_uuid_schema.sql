@@ -8,8 +8,8 @@
 -- 1. PURPOSE
 --    (a) Keep active Phase 1 tables (`phoenix_state`, `audit_logs`,
 --        `revoked_sessions`, `student_profiles`, `consent_records`) online in `public`.
---    (b) Relocate ONLY verified 0-row colliding v1 tables to `phoenix_v1_archive`
---        (`ALTER TABLE ... SET SCHEMA`, ZERO `DROP TABLE`).
+--    (b) Relocate ONLY verified 0-row colliding Phase 1 tables (all 11 collisions) to
+--        `phoenix_v1_archive` (`ALTER TABLE ... SET SCHEMA`, ZERO `DROP TABLE`).
 --    (c) Align `students.stage_id` exactly with app `AcademicStageId` (`stage_1_6_8`..`stage_6_employment`).
 --    (d) Enforce full cross-entity composite FK consistency across:
 --        - `project_submissions` -> `(institution_id, assignment_id, student_id)`
@@ -51,11 +51,11 @@ DECLARE
     'projects',
     'project_assignments',
     'project_submissions',
-    'student_portfolios',
     'certificates',
+    'mentorship_requests',
+    'student_portfolios',
     'interviews',
     'notifications',
-    'mentorship_requests',
     'login_rate_limits'
   ];
 BEGIN
@@ -984,9 +984,11 @@ ALTER TABLE public.password_resets FORCE ROW LEVEL SECURITY;
 
 CREATE TABLE public.login_rate_limits (
   bucket_key text PRIMARY KEY,
+  scope text NOT NULL DEFAULT 'login' CHECK (scope IN ('login', 'forgot_password', 'reset_password', 'guardian_invite', 'verification', 'api')),
   attempt_count integer NOT NULL DEFAULT 1 CHECK (attempt_count >= 0),
   window_started_at timestamptz NOT NULL DEFAULT now(),
   blocked_until timestamptz,
+  expires_at timestamptz NOT NULL DEFAULT (now() + interval '1 day'),
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 REVOKE ALL ON TABLE public.login_rate_limits FROM PUBLIC, anon, authenticated;
@@ -1071,6 +1073,8 @@ ALTER TABLE public.revoked_sessions
   ADD COLUMN IF NOT EXISTS reason text;
 
 ALTER TABLE public.consent_records
+  DROP CONSTRAINT IF EXISTS consent_records_student_id_fkey,
+  ALTER COLUMN student_id DROP NOT NULL,
   ADD COLUMN IF NOT EXISTS student_uuid uuid REFERENCES public.students(id) ON DELETE RESTRICT,
   ADD COLUMN IF NOT EXISTS institution_id uuid REFERENCES public.institutions(id) ON DELETE RESTRICT,
   ADD COLUMN IF NOT EXISTS actor_account_id uuid REFERENCES public.accounts(id) ON DELETE SET NULL;

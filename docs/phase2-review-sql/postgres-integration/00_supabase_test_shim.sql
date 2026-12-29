@@ -89,7 +89,7 @@ CREATE TABLE IF NOT EXISTS public.student_profiles (
 
 CREATE TABLE IF NOT EXISTS public.consent_records (
   id text PRIMARY KEY,
-  student_id text NOT NULL,
+  student_id text NOT NULL REFERENCES public.student_profiles(id) ON DELETE CASCADE,
   consent_type text NOT NULL,
   granted boolean NOT NULL,
   actor_user_id text NOT NULL,
@@ -97,16 +97,26 @@ CREATE TABLE IF NOT EXISTS public.consent_records (
   recorded_at timestamptz NOT NULL DEFAULT now()
 );
 
--- The 9 verified 0-row colliding v1 stub tables archived into phoenix_v1_archive by M2
-CREATE TABLE IF NOT EXISTS public.teacher_profiles (id text PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS public.parent_profiles (id text PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS public.counsellor_profiles (id text PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS public.institution_profiles (id text PRIMARY KEY);
-CREATE TABLE IF NOT EXISTS public.recruiter_profiles (id text PRIMARY KEY);
+-- All 11 verified 0-row colliding Phase 1 tables archived into phoenix_v1_archive by M2
+CREATE TABLE IF NOT EXISTS public.institutions (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.user_roles (id text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS public.projects (id text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS public.project_assignments (id text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS public.project_submissions (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.certificates (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.mentorship_requests (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.student_portfolios (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.interviews (id text PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS public.notifications (id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS public.login_rate_limits (
+  bucket_key text PRIMARY KEY,
+  scope text NOT NULL CHECK (scope IN ('login', 'forgot_password', 'reset_password', 'guardian_invite', 'verification', 'api')),
+  attempt_count integer NOT NULL DEFAULT 0,
+  window_started_at timestamptz NOT NULL DEFAULT now(),
+  blocked_until timestamptz,
+  expires_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
 
 -- Seed baseline phoenix_state (revision 101) & initial audit_log for M1 parity check
 INSERT INTO public.phoenix_state (id, revision, payload, updated_at)

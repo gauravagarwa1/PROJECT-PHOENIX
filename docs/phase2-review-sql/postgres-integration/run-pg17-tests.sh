@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
+PHASE1_SQL_DIR="${REPO_ROOT}/supabase/migrations"
 SQL_DIR="${REPO_ROOT}/docs/phase2-review-sql/migrations"
 LOG_DIR="${PG17_LOG_DIR:-/tmp/phoenix-pg17-logs}"
 mkdir -p "${LOG_DIR}"
@@ -25,6 +26,8 @@ else
   echo "BLOCKED: Neither PHOENIX_PG_TEST_URL nor a running Docker daemon is available for disposable PostgreSQL 17 integration testing."
   exit 2
 fi
+
+PG_BASE_URL="${PG_URL%/*}"
 
 cleanup() {
   if [ "$USE_DOCKER" -eq 1 ]; then
@@ -52,17 +55,26 @@ if [ "$USE_DOCKER" -eq 1 ]; then
   docker compose -f "${SCRIPT_DIR}/docker-compose.postgres17.yml" up -d --wait
 fi
 
-run_psql() {
+run_psql_db() {
+  local db_name="$1"
+  shift
   if [ "$USE_DOCKER" -eq 1 ]; then
-    docker compose -f "${SCRIPT_DIR}/docker-compose.postgres17.yml" exec -T postgres17 psql -U postgres -d phoenix_test "$@"
+    docker compose -f "${SCRIPT_DIR}/docker-compose.postgres17.yml" exec -T postgres17 psql -U postgres -d "${db_name}" "$@"
   else
-    psql "$PG_URL" "$@"
+    psql "${PG_BASE_URL}/${db_name}" "$@"
   fi
+}
+
+run_psql() {
+  run_psql_db "phoenix_test" "$@"
 }
 
 echo "[PG17] Server version:" | tee "${LOG_DIR}/00_env.log"
 run_psql -v ON_ERROR_STOP=1 -At -c "SELECT version();" | tee -a "${LOG_DIR}/00_env.log"
 
+# ===========================================================================
+# PART 1: Focused M1-M4 Suite (with all 11 colliding empty v1 stubs)
+# ===========================================================================
 echo "[PG17] Applying supabase test shim..."
 run_psql -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/00_supabase_test_shim.sql" 2>&1 | tee "${LOG_DIR}/01_shim.log"
 
@@ -78,13 +90,10 @@ for f in \
   idx=$((idx + 1))
 done
 
-echo "[PG17] Running 14-point relational/RLS/privacy/outbox/audit-context integration suite..."
+echo "[PG17] Running 15-point relational/RLS/privacy/outbox/audit-context integration suite..."
 run_psql -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/pg17_integration_suite.sql" 2>&1 | tee "${LOG_DIR}/06_integration_suite.log"
 
-# ---------------------------------------------------------------------------
 # Concurrent Test A: Two-session guardian invite redemption race
-# Signature: (p_email, p_full_name, p_password_hash, p_student_email, p_invite_code_hash, p_phone)
-# ---------------------------------------------------------------------------
 echo "[PG17] Running concurrent two-session guardian invite race..."
 RACE_HASH="$(printf 'PG17-RACE-INVITE-%s' "$(date +%s)" | sha256sum | awk '{print $1}')"
 run_psql -v ON_ERROR_STOP=1 -c "
@@ -142,11 +151,7 @@ if [ "${INVITE_WINNERS}" -ne 1 ]; then
 fi
 echo "[PG17] PASS: Concurrent guardian invite race -> 1 winner, 0 double-redemptions." | tee "${LOG_DIR}/07_invite_race_summary.log"
 
-# ---------------------------------------------------------------------------
 # Concurrent Test B: Two-session PostgreSQL rate-limit concurrency race
-# Fires 8 concurrent check_and_record_rate_limit calls across 2 sessions (limit = 5)
-# Uses stdin heredoc so psql executes BEGIN/SET/SELECT/COMMIT per command and outputs SELECT rows.
-# ---------------------------------------------------------------------------
 echo "[PG17] Running concurrent two-session rate-limit race (limit=5, 8 concurrent attempts)..."
 RL_BUCKET="pg17-concurrent-rl-$(date +%s)"
 
@@ -192,4 +197,94 @@ if [ "${DB_RL_STATE}" != "6|blocked" ]; then
   exit 1
 fi
 
-echo "[PG17] SUCCESS: All PostgreSQL 17 migrations, RLS, privacy, invite-race & rate-limit-race checks passed."
+# ===========================================================================
+# PART 2: Full-Chain Integration (Phase 1 x5 -> Canonical Seed -> M1..M4 -> Runtime -> Assertions)
+#         + Negative Rejection Test for Non-Empty Colliding Legacy Tables
+# ===========================================================================
+SEED_SQL="${LOG_DIR}/canonical_seed.sql"
+echo "[PG17] Generating canonical application seed SQL from src/lib/serverDb.ts..."
+(cd "${REPO_ROOT}" && ./node_modules/.bin/sucrase-node "${SCRIPT_DIR}/generate-canonical-seed-sql.ts" "${SEED_SQL}") | tee "${LOG_DIR}/09_seed_gen.log"
+
+echo "[PG17] Verifying non-empty legacy table rejection (M1 & M2 fail closed)..."
+run_psql_db "postgres" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS phoenix_nonempty_check;" > /dev/null
+run_psql_db "postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE phoenix_nonempty_check;" > /dev/null
+run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/00_roles_auth_only_shim.sql" > "${LOG_DIR}/10_nonempty_shim.log" 2>&1
+for f in \
+  "${PHASE1_SQL_DIR}/20261204000000_phoenix_schema.sql" \
+  "${PHASE1_SQL_DIR}/20261204010000_phoenix_relational_schema.sql" \
+  "${PHASE1_SQL_DIR}/20261204020000_phoenix_fk_indexes_and_policies.sql" \
+  "${PHASE1_SQL_DIR}/20261204030000_phoenix_phase1_hardening_review.sql" \
+  "${PHASE1_SQL_DIR}/20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql" \
+  "${SEED_SQL}"; do
+  run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 < "$f" > /dev/null 2>&1
+done
+
+run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 -c "
+  INSERT INTO public.login_rate_limits (bucket_key, scope, attempt_count, expires_at)
+  VALUES ('nonempty-legacy-bucket', 'login', 2, now() + interval '1 hour');
+" > /dev/null 2>&1
+
+if run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 < "${SQL_DIR}/20261226000000_m1_archive_and_preflight.sql" > "${LOG_DIR}/10_nonempty_m1.log" 2>&1; then
+  echo "FAIL: M1 unexpectedly succeeded with non-empty public.login_rate_limits!"
+  exit 1
+fi
+if ! grep -q "public.login_rate_limits has 1 unexpected row(s)" "${LOG_DIR}/10_nonempty_m1.log"; then
+  echo "FAIL: M1 failed with unexpected error instead of non-empty login_rate_limits rejection:"
+  cat "${LOG_DIR}/10_nonempty_m1.log"
+  exit 1
+fi
+
+# Prove M2 ALSO refuses non-empty relocation if someone seeded snapshot directly & tried bypassing M1
+run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 -c "
+  CREATE TABLE IF NOT EXISTS public.phoenix_state_archive (
+    archive_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    snapshot_tag text NOT NULL UNIQUE,
+    source_id text NOT NULL,
+    source_revision bigint NOT NULL,
+    payload_sha256 text NOT NULL,
+    payload_bytes integer NOT NULL,
+    payload jsonb NOT NULL,
+    source_updated_at timestamptz,
+    captured_at timestamptz NOT NULL DEFAULT now()
+  );
+  INSERT INTO public.phoenix_state_archive (snapshot_tag, source_id, source_revision, payload_sha256, payload_bytes, payload)
+  VALUES ('pre_phase2_baseline', 'main', 1, 'dummy', 2, '{}'::jsonb);
+" > /dev/null 2>&1
+if run_psql_db "phoenix_nonempty_check" -v ON_ERROR_STOP=1 < "${SQL_DIR}/20261226010000_m2_uuid_schema.sql" > "${LOG_DIR}/10_nonempty_m2.log" 2>&1; then
+  echo "FAIL: M2 unexpectedly succeeded with non-empty public.login_rate_limits!"
+  exit 1
+fi
+if ! grep -q "refusing non-empty relocation" "${LOG_DIR}/10_nonempty_m2.log"; then
+  echo "FAIL: M2 failed with unexpected error instead of refusing non-empty relocation:"
+  cat "${LOG_DIR}/10_nonempty_m2.log"
+  exit 1
+fi
+echo "[PG17] PASS: Both M1 & M2 refused non-empty colliding legacy table cleanly without archiving/discarding data."
+
+echo "[PG17] Executing complete Phase 1 -> Canonical Seed -> M1..M4 -> Runtime migration chain..."
+run_psql_db "postgres" -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS phoenix_fullchain;" > /dev/null
+run_psql_db "postgres" -v ON_ERROR_STOP=1 -c "CREATE DATABASE phoenix_fullchain;" > /dev/null
+run_psql_db "phoenix_fullchain" -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/00_roles_auth_only_shim.sql" 2>&1 | tee "${LOG_DIR}/11_fullchain_shim.log"
+
+fc_idx=1
+for f in \
+  "${PHASE1_SQL_DIR}/20261204000000_phoenix_schema.sql" \
+  "${PHASE1_SQL_DIR}/20261204010000_phoenix_relational_schema.sql" \
+  "${PHASE1_SQL_DIR}/20261204020000_phoenix_fk_indexes_and_policies.sql" \
+  "${PHASE1_SQL_DIR}/20261204030000_phoenix_phase1_hardening_review.sql" \
+  "${PHASE1_SQL_DIR}/20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql" \
+  "${SEED_SQL}" \
+  "${SQL_DIR}/20261226000000_m1_archive_and_preflight.sql" \
+  "${SQL_DIR}/20261226010000_m2_uuid_schema.sql" \
+  "${SQL_DIR}/20261226020000_m3_grants_triggers_indexes_rls.sql" \
+  "${SQL_DIR}/20261226030000_m4_atomic_rpcs_and_outbox.sql" \
+  "${PHASE1_SQL_DIR}/20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql"; do
+  echo "  -> [FullChain ${fc_idx}] $(basename "$f")"
+  run_psql_db "phoenix_fullchain" -v ON_ERROR_STOP=1 < "$f" 2>&1 | tee "${LOG_DIR}/12_fc_${fc_idx}_$(basename "$f").log"
+  fc_idx=$((fc_idx + 1))
+done
+
+echo "[PG17] Running full-chain assertions..."
+run_psql_db "phoenix_fullchain" -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/fullchain_assertions.sql" 2>&1 | tee "${LOG_DIR}/13_fullchain_assertions.log"
+
+echo "[PG17] SUCCESS: Focused M1-M4 suite AND complete Phase 1 -> Seed -> M1-M4 -> Runtime full-chain suite passed."

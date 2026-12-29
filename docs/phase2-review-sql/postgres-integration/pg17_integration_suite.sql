@@ -683,5 +683,22 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 13: rate limiter failed to block 3rd attempt cleanly';
   END IF;
 
+  -- Assert all 11 colliding legacy tables archived cleanly & login_rate_limits carries aligned columns
+  SELECT count(*) INTO v_count
+  FROM information_schema.tables
+  WHERE table_schema = 'phoenix_v1_archive';
+  IF v_count <> 11 THEN
+    RAISE EXCEPTION 'FAIL Test 15a: expected 11 archived tables in phoenix_v1_archive, found %', v_count;
+  END IF;
+
+  SELECT count(*) INTO v_count
+  FROM information_schema.columns
+  WHERE table_schema = 'public'
+    AND table_name = 'login_rate_limits'
+    AND column_name IN ('scope', 'expires_at');
+  IF v_count <> 2 THEN
+    RAISE EXCEPTION 'FAIL Test 15b: public.login_rate_limits missing aligned scope/expires_at columns';
+  END IF;
+
   RAISE NOTICE 'ALL_PG17_INTEGRATION_ASSERTIONS_PASSED';
 END $$;

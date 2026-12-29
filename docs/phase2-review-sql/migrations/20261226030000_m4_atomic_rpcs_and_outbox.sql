@@ -752,10 +752,11 @@ SET search_path = ''
 AS $$
 DECLARE
   v_now timestamptz := now();
+  v_expires_at timestamptz := v_now + make_interval(secs => GREATEST(1, COALESCE(p_window_seconds, 1), COALESCE(p_block_seconds, 1)));
   v_row public.login_rate_limits%ROWTYPE;
 BEGIN
-  INSERT INTO public.login_rate_limits (bucket_key, attempt_count, window_started_at, blocked_until, updated_at)
-  VALUES (p_bucket_key, 1, v_now, NULL, v_now)
+  INSERT INTO public.login_rate_limits (bucket_key, scope, attempt_count, window_started_at, blocked_until, expires_at, updated_at)
+  VALUES (p_bucket_key, 'login', 1, v_now, NULL, v_expires_at, v_now)
   ON CONFLICT (bucket_key) DO UPDATE SET
     attempt_count = CASE
       WHEN public.login_rate_limits.blocked_until IS NOT NULL AND public.login_rate_limits.blocked_until > v_now
@@ -781,6 +782,7 @@ BEGIN
       ) > p_max_attempts THEN v_now + make_interval(secs => p_block_seconds)
       ELSE NULL
     END,
+    expires_at = GREATEST(public.login_rate_limits.expires_at, v_expires_at),
     updated_at = v_now
   RETURNING * INTO v_row;
 

@@ -2,6 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $RepoRoot = Resolve-Path (Join-Path $ScriptDir "..\..\..")
+$Phase1SqlDir = Join-Path $RepoRoot "supabase\migrations"
 $SqlDir = Join-Path $RepoRoot "docs\phase2-review-sql\migrations"
 
 $PgUrl = $env:PHOENIX_PG_TEST_URL
@@ -25,11 +26,33 @@ if (-not $PgUrl -and $DockerCmd) {
 }
 
 if (-not $PgUrl -or (-not $UseDocker -and -not $PsqlCmd)) {
-  Write-Error "BLOCKED: Neither Docker with a running daemon nor a local psql client with PHOENIX_PG_TEST_URL is available for disposable PostgreSQL 17 integration testing."
+  Write-Error "BLOCKED: Neither Docker with a running daemon nor a local psql client with PHOENIX_PG_TEST_URL is available for disposable PostgreSQL integration testing."
   exit 2
 }
 
+$PgBaseUrl = $PgUrl.Substring(0, $PgUrl.LastIndexOf('/'))
 $ComposeFile = Join-Path $ScriptDir "docker-compose.postgres17.yml"
+$TempSeedSql = Join-Path ([System.IO.Path]::GetTempPath()) "phoenix_canonical_seed_$([System.Diagnostics.Process]::GetCurrentProcess().Id).sql"
+
+function Invoke-PsqlFile {
+  param([string]$DbName, [string]$FilePath)
+  if ($UseDocker) {
+    Get-Content $FilePath -Raw | docker compose -f $ComposeFile exec -T postgres17 psql -U postgres -d $DbName -v ON_ERROR_STOP=1
+  } else {
+    psql "$PgBaseUrl/$DbName" -v ON_ERROR_STOP=1 -f $FilePath
+  }
+}
+
+function Invoke-PsqlSql {
+  param([string]$DbName, [string]$SqlText, [switch]$AtQuiet)
+  $args = @("-v", "ON_ERROR_STOP=1")
+  if ($AtQuiet) { $args += @("-At", "-q") }
+  if ($UseDocker) {
+    $SqlText | docker compose -f $ComposeFile exec -T postgres17 psql -U postgres -d $DbName @args
+  } else {
+    $SqlText | psql "$PgBaseUrl/$DbName" @args
+  }
+}
 
 try {
   if ($UseDocker) {
@@ -37,6 +60,9 @@ try {
     docker compose -f $ComposeFile up -d --wait
   }
 
+  # ---------------------------------------------------------------------------
+  # PART 1: Focused M1-M4 Integration Suite
+  # ---------------------------------------------------------------------------
   $SqlFiles = @(
     (Join-Path $ScriptDir "00_supabase_test_shim.sql"),
     (Join-Path $SqlDir "20261226000000_m1_archive_and_preflight.sql"),
@@ -48,61 +74,71 @@ try {
 
   foreach ($File in $SqlFiles) {
     Write-Host "[PG17] Executing $File"
-    if ($UseDocker) {
-      Get-Content $File -Raw | docker compose -f $ComposeFile exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1
-    } else {
-      psql $PgUrl -v ON_ERROR_STOP=1 -f $File
-    }
+    Invoke-PsqlFile -DbName "phoenix_test" -FilePath $File
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
 
   # Parallel Test A: Two-session guardian invite redemption race
-  # Exact signature: (p_email, p_full_name, p_password_hash, p_student_email, p_invite_code_hash, p_phone)
   $RaceHashBytes = [System.Security.Cryptography.SHA256]::Create().ComputeHash([System.Text.Encoding]::UTF8.GetBytes("PG17-RACE-INVITE-" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()))
   $RaceHash = ($RaceHashBytes | ForEach-Object { $_.ToString("x2") }) -join ""
 
   $InsertInviteSql = "INSERT INTO public.guardian_invites (institution_id, student_id, code_hash, invited_parent_email, expires_at, issued_by_account_id) VALUES ('11111111-1111-4111-8111-111111111111', '66666666-6666-4666-8666-666666666601', '$RaceHash', '*', now() + interval '1 day', '44444444-4444-4444-8444-444444444407');"
-  if ($UseDocker) {
-    docker compose -f $ComposeFile exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -c $InsertInviteSql
-  } else {
-    psql $PgUrl -v ON_ERROR_STOP=1 -c $InsertInviteSql
-  }
+  Invoke-PsqlSql -DbName "phoenix_test" -SqlText $InsertInviteSql | Out-Null
 
   $Sql1 = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT public.register_verified_parent_atomic('parent.race.one@example.in', 'Priya Sharma', 'scrypt`$race1`$0123456789abcdef0123456789abcdef', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100001');`nCOMMIT;"
   $Sql2 = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT public.register_verified_parent_atomic('parent.race.two@example.in', 'Rohan Verma', 'scrypt`$race2`$fedcba9876543210fedcba9876543210', 'adult.a@alpha.edu', '$RaceHash', '+91-9811100002');`nCOMMIT;"
 
-  $Job1 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { $s | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -q } else { $s | psql $d -v ON_ERROR_STOP=1 -q }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql1, $PgUrl
-  $Job2 = Start-Job -ScriptBlock { param($u, $c, $s, $d) if ($u) { $s | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -q } else { $s | psql $d -v ON_ERROR_STOP=1 -q }; $LASTEXITCODE } -ArgumentList $UseDocker, $ComposeFile, $Sql2, $PgUrl
+  function Start-ParallelPsql {
+    param([string]$DbName, [string]$SqlText)
+    $tmpDir = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { [System.IO.Path]::GetTempPath() }
+    $id = [System.Guid]::NewGuid().ToString("N")
+    $tmpIn = Join-Path $tmpDir "phoenix_in_$id.sql"
+    $tmpOut = Join-Path $tmpDir "phoenix_out_$id.txt"
+    $tmpErr = Join-Path $tmpDir "phoenix_err_$id.txt"
+    [System.IO.File]::WriteAllText($tmpIn, $SqlText, [System.Text.UTF8Encoding]::new($false))
+    if ($UseDocker) {
+      $proc = Start-Process -FilePath "cmd.exe" -ArgumentList @("/c", "docker compose -f `"$ComposeFile`" exec -T postgres17 psql -U postgres -d $DbName -v ON_ERROR_STOP=1 -At -q < `"$tmpIn`"") -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -WindowStyle Hidden -PassThru
+    } else {
+      $proc = Start-Process -FilePath $PsqlCmd.Source -ArgumentList @("$PgBaseUrl/$DbName", "-v", "ON_ERROR_STOP=1", "-At", "-q", "-f", $tmpIn) -RedirectStandardOutput $tmpOut -RedirectStandardError $tmpErr -WindowStyle Hidden -PassThru
+    }
+    $null = $proc.Handle
+    return @{ Proc = $proc; InFile = $tmpIn; OutFile = $tmpOut; ErrFile = $tmpErr }
+  }
 
-  Wait-Job $Job1, $Job2 | Out-Null
-  $ExitCodes = @((Receive-Job $Job1 | Select-Object -Last 1), (Receive-Job $Job2 | Select-Object -Last 1))
-  Remove-Job $Job1, $Job2
-  $Winners = ($ExitCodes | Where-Object { $_ -eq 0 }).Count
+  function Complete-ParallelPsql {
+    param($Handle)
+    $Handle.Proc.WaitForExit()
+    $out = Get-Content $Handle.OutFile -ErrorAction SilentlyContinue
+    $err = Get-Content $Handle.ErrFile -Raw -ErrorAction SilentlyContinue
+    $code = $Handle.Proc.ExitCode
+    Remove-Item $Handle.InFile, $Handle.OutFile, $Handle.ErrFile -ErrorAction SilentlyContinue
+    return @{ ExitCode = $code; Output = @($out); Error = $err }
+  }
+
+  $h1 = Start-ParallelPsql -DbName "phoenix_test" -SqlText $Sql1
+  $h2 = Start-ParallelPsql -DbName "phoenix_test" -SqlText $Sql2
+  $r1 = Complete-ParallelPsql $h1
+  $r2 = Complete-ParallelPsql $h2
+  $Winners = (@($r1.ExitCode, $r2.ExitCode) | Where-Object { $_ -eq 0 }).Count
   if ($Winners -ne 1) {
-    throw "Expected exactly 1 concurrent guardian invite winner, got $Winners"
+    throw "Expected exactly 1 concurrent guardian invite winner, got $Winners (err1=$($r1.Error) err2=$($r2.Error))"
   }
 
   # Parallel Test B: Two-session concurrent rate-limit race (limit=5, 8 total concurrent calls)
   $RlBucket = "pg17-concurrent-rl-" + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-  $RlWorker = {
-    param($u, $c, $d, $bucket)
-    $rows = @()
+  $rlHandles = @()
+  for ($w = 0; $w -lt 2; $w++) {
+    $batchSql = ""
     for ($i = 0; $i -lt 4; $i++) {
-      $sql = "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null') FROM (SELECT public.check_and_record_rate_limit('$bucket', 5, 300, 300) AS res) q;`nCOMMIT;"
-      if ($u) {
-        $rows += ($sql | docker compose -f $c exec -T postgres17 psql -U postgres -d phoenix_test -v ON_ERROR_STOP=1 -At -q)
-      } else {
-        $rows += ($sql | psql $d -v ON_ERROR_STOP=1 -At -q)
-      }
+      $batchSql += "BEGIN;`nSET LOCAL ROLE service_role;`nSELECT (res->>'allowed') || '|' || (res->>'attempt_count') || '|' || COALESCE(res->>'blocked_until', 'null') FROM (SELECT public.check_and_record_rate_limit('$RlBucket', 5, 300, 300) AS res) q;`nCOMMIT;`n"
     }
-    return $rows
+    $rlHandles += Start-ParallelPsql -DbName "phoenix_test" -SqlText $batchSql
   }
-
-  $RlJob1 = Start-Job -ScriptBlock $RlWorker -ArgumentList $UseDocker, $ComposeFile, $PgUrl, $RlBucket
-  $RlJob2 = Start-Job -ScriptBlock $RlWorker -ArgumentList $UseDocker, $ComposeFile, $PgUrl, $RlBucket
-  Wait-Job $RlJob1, $RlJob2 | Out-Null
-  $RlOutputs = @((Receive-Job $RlJob1), (Receive-Job $RlJob2))
-  Remove-Job $RlJob1, $RlJob2
+  $RlOutputs = @()
+  foreach ($rh in $rlHandles) {
+    $res = Complete-ParallelPsql $rh
+    $RlOutputs += $res.Output
+  }
 
   $AllowedCount = ($RlOutputs | Where-Object { $_ -like "true|*" }).Count
   $BlockedCount = ($RlOutputs | Where-Object { $_ -like "false|*" }).Count
@@ -110,9 +146,78 @@ try {
     throw "Expected allowed=5 and blocked=3 across 8 concurrent rate-limit calls, got allowed=$AllowedCount blocked=$BlockedCount"
   }
 
-  Write-Host "[PG17] All SQL migration, security, privacy, invite-race & rate-limit-race checks passed."
+  # ---------------------------------------------------------------------------
+  # PART 2: Full-Chain (Phase 1 x5 -> Canonical Seed -> M1..M4 -> Runtime)
+  # ---------------------------------------------------------------------------
+  Write-Host "[PG17] Generating canonical seed SQL from src/lib/serverDb.ts..."
+  & (Join-Path $RepoRoot "node_modules\.bin\sucrase-node.cmd") (Join-Path $ScriptDir "generate-canonical-seed-sql.ts") $TempSeedSql
+  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  # Non-empty legacy table rejection verification
+  Write-Host "[PG17] Verifying M1 & M2 fail closed on non-empty colliding tables..."
+  Invoke-PsqlSql -DbName "postgres" -SqlText "DROP DATABASE IF EXISTS phoenix_nonempty_check;" | Out-Null
+  Invoke-PsqlSql -DbName "postgres" -SqlText "CREATE DATABASE phoenix_nonempty_check;" | Out-Null
+  foreach ($f in @(
+    (Join-Path $ScriptDir "00_roles_auth_only_shim.sql"),
+    (Join-Path $Phase1SqlDir "20261204000000_phoenix_schema.sql"),
+    (Join-Path $Phase1SqlDir "20261204010000_phoenix_relational_schema.sql"),
+    (Join-Path $Phase1SqlDir "20261204020000_phoenix_fk_indexes_and_policies.sql"),
+    (Join-Path $Phase1SqlDir "20261204030000_phoenix_phase1_hardening_review.sql"),
+    (Join-Path $Phase1SqlDir "20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql"),
+    $TempSeedSql
+  )) {
+    Invoke-PsqlFile -DbName "phoenix_nonempty_check" -FilePath $f | Out-Null
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
+  Invoke-PsqlSql -DbName "phoenix_nonempty_check" -SqlText "INSERT INTO public.login_rate_limits (bucket_key, scope, attempt_count, expires_at) VALUES ('nonempty-legacy-bucket', 'login', 2, now() + interval '1 hour');" | Out-Null
+  $m1Handle = Start-ParallelPsql -DbName "phoenix_nonempty_check" -SqlText (Get-Content (Join-Path $SqlDir "20261226000000_m1_archive_and_preflight.sql") -Raw)
+  $m1Handle.Proc.WaitForExit()
+  $m1Err = Get-Content $m1Handle.ErrFile -Raw -ErrorAction SilentlyContinue
+  $m1Code = $m1Handle.Proc.ExitCode
+  Remove-Item $m1Handle.InFile, $m1Handle.OutFile, $m1Handle.ErrFile -ErrorAction SilentlyContinue
+  if ($m1Code -eq 0) { throw "FAIL: M1 unexpectedly succeeded with non-empty public.login_rate_limits" }
+  if ($m1Err -notmatch "public\.login_rate_limits has 1 unexpected row") { throw "FAIL: Unexpected M1 rejection output: $m1Err" }
+
+  # Verify M2 ALSO refuses non-empty relocation if someone bypasses M1
+  Invoke-PsqlSql -DbName "phoenix_nonempty_check" -SqlText "CREATE TABLE IF NOT EXISTS public.phoenix_state_archive (archive_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), snapshot_tag text NOT NULL UNIQUE, source_id text NOT NULL, source_revision bigint NOT NULL, payload_sha256 text NOT NULL, payload_bytes integer NOT NULL, payload jsonb NOT NULL, source_updated_at timestamptz, captured_at timestamptz NOT NULL DEFAULT now()); INSERT INTO public.phoenix_state_archive (snapshot_tag, source_id, source_revision, payload_sha256, payload_bytes, payload) VALUES ('pre_phase2_baseline', 'main', 1, 'dummy', 2, '{}'::jsonb);" | Out-Null
+  $m2Handle = Start-ParallelPsql -DbName "phoenix_nonempty_check" -SqlText (Get-Content (Join-Path $SqlDir "20261226010000_m2_uuid_schema.sql") -Raw)
+  $m2Handle.Proc.WaitForExit()
+  $m2Err = Get-Content $m2Handle.ErrFile -Raw -ErrorAction SilentlyContinue
+  $m2Code = $m2Handle.Proc.ExitCode
+  Remove-Item $m2Handle.InFile, $m2Handle.OutFile, $m2Handle.ErrFile -ErrorAction SilentlyContinue
+  if ($m2Code -eq 0) { throw "FAIL: M2 unexpectedly succeeded with non-empty public.login_rate_limits" }
+  if ($m2Err -notmatch "refusing non-empty relocation") { throw "FAIL: Unexpected M2 rejection output: $m2Err" }
+  Write-Host "[PG17] PASS: Both M1 & M2 rejected non-empty colliding legacy table cleanly."
+
+  # Complete Full Chain
+  Write-Host "[PG17] Running full-chain Phase 1 -> Canonical Seed -> M1..M4 -> Runtime..."
+  Invoke-PsqlSql -DbName "postgres" -SqlText "DROP DATABASE IF EXISTS phoenix_fullchain;" | Out-Null
+  Invoke-PsqlSql -DbName "postgres" -SqlText "CREATE DATABASE phoenix_fullchain;" | Out-Null
+  $FullChainFiles = @(
+    (Join-Path $ScriptDir "00_roles_auth_only_shim.sql"),
+    (Join-Path $Phase1SqlDir "20261204000000_phoenix_schema.sql"),
+    (Join-Path $Phase1SqlDir "20261204010000_phoenix_relational_schema.sql"),
+    (Join-Path $Phase1SqlDir "20261204020000_phoenix_fk_indexes_and_policies.sql"),
+    (Join-Path $Phase1SqlDir "20261204030000_phoenix_phase1_hardening_review.sql"),
+    (Join-Path $Phase1SqlDir "20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql"),
+    $TempSeedSql,
+    (Join-Path $SqlDir "20261226000000_m1_archive_and_preflight.sql"),
+    (Join-Path $SqlDir "20261226010000_m2_uuid_schema.sql"),
+    (Join-Path $SqlDir "20261226020000_m3_grants_triggers_indexes_rls.sql"),
+    (Join-Path $SqlDir "20261226030000_m4_atomic_rpcs_and_outbox.sql"),
+    (Join-Path $Phase1SqlDir "20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql"),
+    (Join-Path $ScriptDir "fullchain_assertions.sql")
+  )
+  foreach ($File in $FullChainFiles) {
+    Write-Host "[PG17] Full-chain executing $(Split-Path -Leaf $File)"
+    Invoke-PsqlFile -DbName "phoenix_fullchain" -FilePath $File
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+  }
+
+  Write-Host "[PG17] All focused M1-M4 AND full-chain SQL migration, security, privacy, race & concurrency checks passed."
 }
 finally {
+  Remove-Item $TempSeedSql -ErrorAction SilentlyContinue
   if ($UseDocker) {
     docker compose -f $ComposeFile down -v | Out-Null
   }

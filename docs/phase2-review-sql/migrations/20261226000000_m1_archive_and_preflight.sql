@@ -13,7 +13,8 @@
 -- 2. AFFECTED TABLES & EXISTING DEPENDENCIES
 --    - Reads: public.phoenix_state, public.audit_logs, public.student_profiles,
 --             public.revoked_sessions, public.consent_records
---    - Verifies 0-row precondition on 11 colliding v1 tables scheduled for M2 archive
+--    - Verifies 0-row precondition on all 11 colliding Phase 1 tables scheduled for M2 archive
+--      and asserts zero unexpected colliding tables exist in public before M2
 --    - Creates: public.phoenix_state_archive, public.audit_logs_v1_backup
 --
 -- 3. TRANSACTION & FAILURE HANDLING
@@ -22,7 +23,8 @@
 --      (a) `public.phoenix_state` (`id = 'main'`) is missing or > 1 row;
 --      (b) backup `source_revision` or `payload_sha256` fails exact equality with live `phoenix_state`;
 --      (c) backup `audit_logs_v1_backup` count or deterministic digest fails exact parity with `audit_logs`;
---      (d) any of the 11 colliding v1 tables holds > 0 rows.
+--      (d) any of the 11 colliding Phase 1 tables holds > 0 rows, already exists in
+--          `phoenix_v1_archive`, or an unexpected Phase 2 target table already exists in `public`.
 --
 -- 4. ROLLBACK CONSIDERATIONS
 --    M1 creates additive archive tables only and never alters or drops live tables.
@@ -144,12 +146,52 @@ DECLARE
     'projects',
     'project_assignments',
     'project_submissions',
-    'student_portfolios',
     'certificates',
+    'mentorship_requests',
+    'student_portfolios',
     'interviews',
     'notifications',
-    'mentorship_requests',
     'login_rate_limits'
+  ];
+  v_m2_non_colliding_tables CONSTANT text[] := ARRAY[
+    'academic_years',
+    'classes',
+    'cohorts',
+    'companies',
+    'accounts',
+    'account_credentials',
+    'platform_admins',
+    'students',
+    'public_candidate_profiles',
+    'teachers',
+    'parents',
+    'counsellors',
+    'recruiters',
+    'guardian_invites',
+    'guardian_links',
+    'guardian_links_rollback_archive',
+    'student_rollback_archive',
+    'teacher_assignments',
+    'evaluations',
+    'skills',
+    'career_assessments',
+    'career_prep_profiles',
+    'career_pathways',
+    'higher_ed_specializations',
+    'mentors',
+    'guidance_meetings',
+    'counsellor_guidance_notes',
+    'parent_teacher_messages',
+    'student_timeline_events',
+    'learning_resources',
+    'opportunities',
+    'jobs',
+    'applications',
+    'password_resets',
+    'migration_runs',
+    'migration_sync_outbox',
+    'migration_sync_checkpoints',
+    'phoenix_state_standby'
   ];
 BEGIN
   SELECT count(*) INTO v_main_count FROM public.phoenix_state WHERE id = 'main';
@@ -198,11 +240,20 @@ BEGIN
   END IF;
 
   FOREACH v_tbl IN ARRAY v_colliding_empty_tables LOOP
+    IF to_regclass(format('phoenix_v1_archive.%I', v_tbl)) IS NOT NULL THEN
+      RAISE EXCEPTION 'M1 preflight aborted: archive table phoenix_v1_archive.% already exists', v_tbl;
+    END IF;
     IF to_regclass(format('public.%I', v_tbl)) IS NOT NULL THEN
       EXECUTE format('SELECT count(*) FROM public.%I', v_tbl) INTO v_cnt;
       IF v_cnt > 0 THEN
         RAISE EXCEPTION 'M1 preflight aborted: public.% has % unexpected row(s); cannot archive without explicit backfill', v_tbl, v_cnt;
       END IF;
+    END IF;
+  END LOOP;
+
+  FOREACH v_tbl IN ARRAY v_m2_non_colliding_tables LOOP
+    IF to_regclass(format('public.%I', v_tbl)) IS NOT NULL THEN
+      RAISE EXCEPTION 'M1 preflight aborted: unexpected Phase 2 table collision detected on public.%', v_tbl;
     END IF;
   END LOOP;
 END $$;

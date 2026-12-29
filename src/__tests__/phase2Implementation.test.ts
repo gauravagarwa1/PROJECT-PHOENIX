@@ -365,9 +365,11 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
   });
 
   it("verifies final security & reliability SQL rules: lease_token fencing, real snapshot_sync, strict platform_admins gating & complete Consent Withdrawn redaction", () => {
-    const m2 = fs.readFileSync(path.join(SQL_DIR, SQL_FILES[1]), "utf-8");
-    const m3 = fs.readFileSync(path.join(SQL_DIR, SQL_FILES[2]), "utf-8");
-    const m4 = fs.readFileSync(path.join(SQL_DIR, SQL_FILES[3]), "utf-8");
+    const readSqlNormalized = (filename: string) =>
+      fs.readFileSync(path.join(SQL_DIR, filename), "utf-8").replace(/\r\n/g, "\n");
+    const m2 = readSqlNormalized(SQL_FILES[1]);
+    const m3 = readSqlNormalized(SQL_FILES[2]);
+    const m4 = readSqlNormalized(SQL_FILES[3]);
 
     expect(m2).toContain("account_id uuid UNIQUE REFERENCES public.accounts(id)");
     expect(m2).toContain("can_replay_outbox boolean NOT NULL DEFAULT false");
@@ -398,6 +400,45 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
     expect(m4).toContain("'OUTBOX_DOB_VERIFIED'");
     // Views run as view owner, so company isolation must check auth.uid() IS NULL + session role, never raw current_user owner
     expect(m4).toContain("COALESCE(NULLIF(current_setting('role', true), ''), current_user) IN ('postgres', 'supabase_admin', 'service_role')");
+  });
+
+  it("handles all 11 Phase 1/Phase 2 table collisions cleanly without IF NOT EXISTS workarounds and aligns login_rate_limits", () => {
+    const m1 = fs.readFileSync(path.join(SQL_DIR, SQL_FILES[0]), "utf-8");
+    const m2 = fs.readFileSync(path.join(SQL_DIR, SQL_FILES[1]), "utf-8");
+    const runtimeSql = fs.readFileSync(
+      path.resolve(process.cwd(), "supabase/migrations/20261226040000_phoenix_runtime_concurrency_and_rate_limits.sql"),
+      "utf-8"
+    );
+
+    const elevenCollisions = [
+      "institutions",
+      "user_roles",
+      "projects",
+      "project_assignments",
+      "project_submissions",
+      "certificates",
+      "mentorship_requests",
+      "student_portfolios",
+      "interviews",
+      "notifications",
+      "login_rate_limits",
+    ];
+
+    for (const tbl of elevenCollisions) {
+      expect(m1, `M1 missing collision check for ${tbl}`).toContain(`'${tbl}'`);
+      expect(m2, `M2 missing archive relocation for ${tbl}`).toContain(`'${tbl}'`);
+    }
+
+    // M2 never uses CREATE TABLE IF NOT EXISTS to silently paper over schema incompatibilities
+    expect(m2).not.toMatch(/CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+public\./i);
+
+    // M2 public.login_rate_limits schema must remain aligned with 20261226040000 runtime indexes & RPCs
+    expect(m2).toContain("CREATE TABLE public.login_rate_limits");
+    expect(m2).toContain("scope text NOT NULL DEFAULT 'login'");
+    expect(m2).toContain("expires_at timestamptz NOT NULL DEFAULT");
+    expect(m2).toContain("DROP CONSTRAINT IF EXISTS consent_records_student_id_fkey");
+    expect(runtimeSql).toContain("CREATE INDEX IF NOT EXISTS login_rate_limits_expires_idx");
+    expect(runtimeSql).toContain("CREATE INDEX IF NOT EXISTS login_rate_limits_scope_updated_idx");
   });
 });
 
