@@ -9,13 +9,9 @@ import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
-  Briefcase,
   CheckCircle2,
-  Compass,
   GraduationCap,
-  Layers,
   ShieldCheck,
-  UserCheck,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -33,7 +29,7 @@ const registerSchema = z
       .regex(/[a-z]/, "Include at least one lowercase letter")
       .regex(/[0-9]/, "Include at least one number"),
     confirmPassword: z.string().min(1, "Please confirm your password"),
-    role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
+    role: z.enum(["student", "parent"]),
     institution: z.string().min(2, "Enter school, college, or organization name"),
     location: z.string().optional(),
     // Role-specific optional fields
@@ -65,13 +61,9 @@ const registerSchema = z
 
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
-const ROLE_CARDS: { role: UserRole; label: string; desc: string; icon: React.ReactNode }[] = [
+const ROLE_CARDS: { role: "student" | "parent"; label: string; desc: string; icon: React.ReactNode }[] = [
   { role: "student", label: "Student", desc: "Class 6 to Graduation", icon: <GraduationCap className="h-4 w-4" /> },
-  { role: "teacher", label: "Teacher", desc: "Mentor & Grade", icon: <UserCheck className="h-4 w-4" /> },
   { role: "parent", label: "Parent", desc: "Child Growth Reports", icon: <Users className="h-4 w-4" /> },
-  { role: "counsellor", label: "Counsellor", desc: "Stream & Career Advice", icon: <Compass className="h-4 w-4" /> },
-  { role: "admin", label: "Admin", desc: "Institution Analytics", icon: <Layers className="h-4 w-4" /> },
-  { role: "recruiter", label: "Recruiter", desc: "Hire Opted-In Grads", icon: <Briefcase className="h-4 w-4" /> },
 ];
 
 export default function RegisterPage() {
@@ -201,6 +193,9 @@ export default function RegisterPage() {
                   );
                 })}
               </div>
+              <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Teacher, counsellor, institution administrator, and recruiter accounts are created only through an approved institution or organisation invitation. Contact your institution administrator to request access.
+              </p>
             </div>
 
             {/* Common Account Fields */}
