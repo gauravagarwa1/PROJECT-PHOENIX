@@ -32,7 +32,7 @@ export async function POST(req: NextRequest) {
     const now = new Date();
     const nowIso = now.toISOString();
 
-    const result = await mutateServerDbWithConcurrency((db) => {
+    const result = await mutateServerDbWithConcurrency<{ ok: boolean }>((db) => {
       const record = (db.emailVerifications ?? []).find(
         (entry) =>
           entry.tokenHash === tokenHash &&
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
           new Date(entry.expiresAt).getTime() > now.getTime()
       );
       if (!record) {
-        return { nextDb: db, result: { ok: false as const }, skipWrite: true };
+        return { nextDb: db, result: { ok: false }, skipWrite: true };
       }
       const account = db.accounts.find(
         (entry) => entry.id === record.accountId && entry.email.toLowerCase() === record.email
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
           targetId: account.id,
         }
       );
-      return { nextDb, result: { ok: true as const } };
+      return { nextDb, result: { ok: true } };
     }, { maxRetries: 5, strictAudit: true });
 
     if (!result.result.ok) {
