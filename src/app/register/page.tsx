@@ -73,6 +73,9 @@ export default function RegisterPage() {
   const [serverError, setServerError] = useState<string | null>(null);
   const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
   const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState<string | null>(null);
+  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setHydrated(true);
@@ -107,6 +110,8 @@ export default function RegisterPage() {
     setServerError(null);
     setVerificationNotice(null);
     setDevelopmentVerificationUrl(null);
+    setRegisteredEmail(null);
+    setResendNotice(null);
     const { confirmPassword, ...payload } = vals;
     void confirmPassword;
     const res = await registerAccount(payload);
@@ -115,6 +120,7 @@ export default function RegisterPage() {
       return;
     }
     if (res.verificationRequired) {
+      setRegisteredEmail(vals.email.trim());
       setVerificationNotice("Account created. Please verify your email using the link sent to your inbox before signing in.");
       setDevelopmentVerificationUrl(res.verificationUrl ?? null);
       return;
@@ -124,6 +130,35 @@ export default function RegisterPage() {
       return;
     }
     window.location.assign(`/${res.role}`);
+  };
+
+  const resendVerification = async () => {
+    if (!registeredEmail || resendBusy) return;
+    setResendBusy(true);
+    setResendNotice(null);
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: registeredEmail }),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        developmentVerificationUrl?: string;
+      };
+      if (!response.ok || !data.ok) {
+        setResendNotice(data.error ?? "Unable to resend the verification email. Please try again.");
+        return;
+      }
+      setResendNotice(data.message ?? "If the account requires verification, a new link will be sent.");
+      setDevelopmentVerificationUrl(data.developmentVerificationUrl ?? null);
+    } catch {
+      setResendNotice("Network error while requesting a new verification email.");
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   return (
@@ -462,6 +497,22 @@ export default function RegisterPage() {
                   <span className="mt-2 block">
                     Development-only link: <a href={developmentVerificationUrl} className="underline break-all">Verify email</a>
                   </span>
+                )}
+                {registeredEmail && (
+                  <div className="mt-3 border-t border-emerald-200 pt-3">
+                    <p className="text-xs font-medium text-emerald-900">
+                      Didn&apos;t receive the email? Check your spam folder, then request another link.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resendVerification}
+                      disabled={resendBusy}
+                      className="mt-2 inline-flex items-center justify-center rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {resendBusy ? "Sending..." : "Resend verification email"}
+                    </button>
+                    {resendNotice && <p role="status" className="mt-2 text-xs font-medium text-emerald-900">{resendNotice}</p>}
+                  </div>
                 )}
               </div>
             )}
