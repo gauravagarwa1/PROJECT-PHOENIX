@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   checkAndRecordDistributedRateLimit,
   RateLimitUnavailableError,
@@ -9,7 +9,7 @@ describe("production distributed rate-limit failure safety", () => {
   const envBackup = { ...process.env };
 
   beforeEach(() => {
-    process.env.NODE_ENV = "production";
+    vi.stubEnv("NODE_ENV", "production");
     delete process.env.SUPABASE_URL;
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -18,6 +18,7 @@ describe("production distributed rate-limit failure safety", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     process.env = { ...envBackup };
     resetAllRateLimitsForTests();
   });
@@ -32,7 +33,7 @@ describe("production distributed rate-limit failure safety", () => {
   });
 
   it("uses the in-memory limiter only outside production", async () => {
-    process.env.NODE_ENV = "test";
+    vi.stubEnv("NODE_ENV", "test");
     const result = await checkAndRecordDistributedRateLimit(
       "forgot_password",
       "forgot:ip:127.0.0.1",
