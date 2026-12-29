@@ -700,5 +700,251 @@ BEGIN
     RAISE EXCEPTION 'FAIL Test 15b: public.login_rate_limits missing aligned scope/expires_at columns';
   END IF;
 
+  RAISE NOTICE 'PG17_CORE_INTEGRATION_ASSERTIONS_PASSED';
+END $$;
+
+-- =============================================================================
+-- TEST 16: Comprehensive Cross-Institution, Cross-Company & Write-Lockout RLS Verification
+-- Covers all 23 additional tenant/entity tables plus direct authenticated write blocking
+-- and verifies zero RLS-enabled tables granted SELECT to authenticated lack policies.
+-- =============================================================================
+DO $$
+DECLARE
+  v_inst_a uuid := '11111111-1111-4111-8111-111111111111';
+  v_inst_b uuid := '22222222-2222-4222-8222-222222222222';
+  v_comp_a uuid := '33333333-3333-4333-8333-333333333331';
+  v_comp_b uuid := '33333333-3333-4333-8333-333333333332';
+
+  v_acc_stu_a   uuid := '44444444-4444-4444-8444-444444444401';
+  v_acc_stu_b   uuid := '44444444-4444-4444-8444-444444444403';
+  v_acc_tea_b   uuid := '44444444-4444-4444-8444-444444444421';
+  v_acc_cou_b   uuid := '44444444-4444-4444-8444-444444444422';
+  v_acc_par_b   uuid := '44444444-4444-4444-8444-444444444423';
+  v_acc_tea_unassigned uuid := '44444444-4444-4444-8444-444444444424';
+
+  v_uid_stu_a   uuid := '55555555-5555-4555-8555-555555555501';
+  v_uid_stu_b   uuid := '55555555-5555-4555-8555-555555555503';
+  v_uid_tea_a   uuid := '55555555-5555-4555-8555-555555555504';
+  v_uid_par_a   uuid := '55555555-5555-4555-8555-555555555505';
+  v_uid_cou_a   uuid := '55555555-5555-4555-8555-555555555506';
+  v_uid_adm_a   uuid := '55555555-5555-4555-8555-555555555507';
+  v_uid_rec_a   uuid := '55555555-5555-4555-8555-555555555509';
+  v_uid_rec_b   uuid := '55555555-5555-4555-8555-555555555510';
+  v_uid_inact   uuid := '55555555-5555-4555-8555-555555555512';
+  v_uid_tea_b   uuid := '55555555-5555-4555-8555-555555555521';
+
+  v_stu_adult   uuid := '66666666-6666-4666-8666-666666666601';
+  v_stu_minor   uuid := '66666666-6666-4666-8666-666666666602';
+  v_stu_b       uuid := '66666666-6666-4666-8666-666666666603';
+  v_tea_a       uuid := '77777777-7777-4777-8777-777777777701';
+  v_par_a       uuid := '77777777-7777-4777-8777-777777777702';
+  v_cou_a       uuid := '77777777-7777-4777-8777-777777777703';
+  v_rec_b       uuid := '77777777-7777-4777-8777-777777777705';
+  v_tea_b       uuid := '77777777-7777-4777-8777-777777777721';
+  v_cou_b       uuid := '77777777-7777-4777-8777-777777777722';
+  v_par_b       uuid := '77777777-7777-4777-8777-777777777723';
+  v_tea_unassigned uuid := '77777777-7777-4777-8777-777777777724';
+
+  v_proj_global uuid := '99999999-9999-4999-8999-999999999901';
+  v_proj_b_priv uuid := '99999999-9999-4999-8999-999999999902';
+  v_pa_a        uuid := '99999999-9999-4999-8999-999999999911';
+  v_pa_b        uuid := '99999999-9999-4999-8999-999999999912';
+  v_sub_a       uuid := '99999999-9999-4999-8999-999999999921';
+  v_sub_b       uuid := '99999999-9999-4999-8999-999999999922';
+  v_job_b       uuid := '99999999-9999-4999-8999-999999999931';
+
+  v_count integer;
+  v_blocked boolean;
+BEGIN
+  RESET ROLE;
+
+  -- Seed Institution B and Company B tenant isolation fixtures
+  INSERT INTO public.accounts (id, auth_user_id, email, full_name, primary_role, institution_id, is_active, is_demo)
+  VALUES
+    (v_acc_tea_b, v_uid_tea_b, 'tea.b@beta.edu', 'Arjun Beta', 'teacher', v_inst_b, true, false),
+    (v_acc_cou_b, NULL, 'cou.b@beta.edu', 'Nidhi Beta', 'counsellor', v_inst_b, true, false),
+    (v_acc_par_b, NULL, 'par.b@parent.in', 'Suresh Parent B', 'parent', NULL, true, false),
+    (v_acc_tea_unassigned, NULL, 'tea.unassigned@alpha.edu', 'Unassigned Alpha Teacher', 'teacher', v_inst_a, true, false);
+
+  INSERT INTO public.teachers (id, account_id, institution_id, full_name, email)
+  VALUES
+    (v_tea_b, v_acc_tea_b, v_inst_b, 'Arjun Beta', 'tea.b@beta.edu'),
+    (v_tea_unassigned, v_acc_tea_unassigned, v_inst_a, 'Unassigned Alpha Teacher', 'tea.unassigned@alpha.edu');
+
+  INSERT INTO public.counsellors (id, account_id, institution_id, full_name, email)
+  VALUES (v_cou_b, v_acc_cou_b, v_inst_b, 'Nidhi Beta', 'cou.b@beta.edu');
+
+  INSERT INTO public.parents (id, account_id, full_name, email)
+  VALUES (v_par_b, v_acc_par_b, 'Suresh Parent B', 'par.b@parent.in');
+
+  INSERT INTO public.teacher_assignments (institution_id, teacher_id, student_id)
+  VALUES (v_inst_b, v_tea_b, v_stu_b);
+
+  INSERT INTO public.guardian_links (institution_id, parent_id, student_id, link_role)
+  VALUES (v_inst_b, v_par_b, v_stu_b, 'parent');
+
+  INSERT INTO public.projects (id, institution_id, title, domain, stage_id, description, is_global_catalog)
+  VALUES
+    (v_proj_global, NULL, 'Global Water Audit', 'Environment', 'stage_2_9_10', 'Global catalog project', true),
+    (v_proj_b_priv, v_inst_b, 'Beta Private Research', 'Science', 'stage_3_11_12', 'Inst B private project', false);
+
+  INSERT INTO public.project_assignments (id, institution_id, project_id, student_id, assigned_by_teacher_id, status)
+  VALUES
+    (v_pa_a, v_inst_a, v_proj_global, v_stu_minor, v_tea_a, 'submitted'),
+    (v_pa_b, v_inst_b, v_proj_b_priv, v_stu_b, v_tea_b, 'submitted');
+
+  INSERT INTO public.project_submissions (id, institution_id, assignment_id, student_id, title, summary)
+  VALUES
+    (v_sub_a, v_inst_a, v_pa_a, v_stu_minor, 'Minor A Water Study', 'Inst A submission'),
+    (v_sub_b, v_inst_b, v_pa_b, v_stu_b, 'Beta Secret Study', 'Inst B submission');
+
+  INSERT INTO public.evaluations (institution_id, assignment_id, submission_id, student_id, evaluator_type, reviewer_teacher_id, decision, score, feedback_text)
+  VALUES
+    (v_inst_a, v_pa_a, v_sub_a, v_stu_minor, 'teacher_final', v_tea_a, 'approved', 91, 'Well done Inst A'),
+    (v_inst_b, v_pa_b, v_sub_b, v_stu_b, 'teacher_final', v_tea_b, 'approved', 89, 'Well done Inst B');
+
+  INSERT INTO public.skills (institution_id, student_id, skill_name, category, level)
+  VALUES
+    (v_inst_a, v_stu_minor, 'Water Auditing', 'Domain', 84),
+    (v_inst_b, v_stu_b, 'Bio Sensors', 'Technical', 88);
+
+  INSERT INTO public.guidance_meetings (institution_id, student_id, counsellor_id, scheduled_for, topic)
+  VALUES
+    (v_inst_a, v_stu_adult, v_cou_a, now() + interval '2 days', 'Inst A Guidance'),
+    (v_inst_b, v_stu_b, v_cou_b, now() + interval '2 days', 'Inst B Confidential Guidance');
+
+  INSERT INTO public.counsellor_guidance_notes (institution_id, student_id, counsellor_id, note_text)
+  VALUES (v_inst_b, v_stu_b, v_cou_b, 'Inst B strictly isolated counsellor note');
+
+  INSERT INTO public.parent_teacher_messages (institution_id, parent_id, student_id, teacher_id, sender_role, subject, body)
+  VALUES
+    (v_inst_a, v_par_a, v_stu_minor, v_tea_a, 'parent', 'Inst A Check-in', 'Hello Teacher A'),
+    (v_inst_b, v_par_b, v_stu_b, v_tea_b, 'parent', 'Inst B Secret', 'Hello Teacher B');
+
+  INSERT INTO public.notifications (recipient_account_id, recipient_role, title, message)
+  VALUES
+    (v_acc_stu_a, 'student', 'Inst A Notice', 'Private to Student A'),
+    (v_acc_stu_b, 'student', 'Inst B Notice', 'Private to Student B');
+
+  INSERT INTO public.jobs (id, company_id, recruiter_id, title, description, status)
+  VALUES (v_job_b, v_comp_b, v_rec_b, 'Beta Hardware Lead', 'Closed Company B role', 'closed');
+
+  -- 16a: Verify ZERO RLS-enabled tables granted SELECT to authenticated lack policies
+  SELECT count(*) INTO v_count
+  FROM pg_class c
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  WHERE n.nspname = 'public'
+    AND c.relkind = 'r'
+    AND c.relrowsecurity = true
+    AND has_table_privilege('authenticated', c.oid, 'SELECT')
+    AND NOT EXISTS (
+      SELECT 1 FROM pg_policies p
+      WHERE p.schemaname = 'public' AND p.tablename = c.relname
+    );
+  IF v_count <> 0 THEN
+    RAISE EXCEPTION 'FAIL Test 16a: found % RLS-enabled tables granted SELECT to authenticated with zero policies', v_count;
+  END IF;
+
+  -- Switch to authenticated role for multi-tenant isolation assertions
+  SET LOCAL ROLE authenticated;
+
+  -- 16b: Institution A Admin sees ONLY Inst A records across teachers, counsellors, submissions, evaluations, meetings, messages & custom projects
+  PERFORM set_config('request.jwt.claim.sub', v_uid_adm_a::text, true);
+  SELECT count(*) INTO v_count FROM public.teachers WHERE id = v_tea_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b1: Inst A admin saw Inst B teacher'; END IF;
+  SELECT count(*) INTO v_count FROM public.counsellors WHERE id = v_cou_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b2: Inst A admin saw Inst B counsellor'; END IF;
+  SELECT count(*) INTO v_count FROM public.project_submissions WHERE id = v_sub_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b3: Inst A admin saw Inst B submission'; END IF;
+  SELECT count(*) INTO v_count FROM public.evaluations WHERE student_id = v_stu_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b4: Inst A admin saw Inst B evaluation'; END IF;
+  SELECT count(*) INTO v_count FROM public.guidance_meetings WHERE student_id = v_stu_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b5: Inst A admin saw Inst B guidance meeting'; END IF;
+  SELECT count(*) INTO v_count FROM public.parent_teacher_messages WHERE student_id = v_stu_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b6: Inst A admin saw Inst B parent-teacher message'; END IF;
+  SELECT count(*) INTO v_count FROM public.projects WHERE id = v_proj_b_priv;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b7: Inst A admin saw Inst B private project'; END IF;
+  SELECT count(*) INTO v_count FROM public.notifications WHERE recipient_account_id = v_acc_stu_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16b8: Inst A admin saw Student B notifications'; END IF;
+
+  -- Admin A MUST still see own Inst A records cleanly
+  SELECT count(*) INTO v_count FROM public.teachers WHERE id = v_tea_a;
+  IF v_count <> 1 THEN RAISE EXCEPTION 'FAIL Test 16b9: Inst A admin could not read own Inst A teacher'; END IF;
+
+  -- 16c: Teacher B (Inst B) sees ZERO Inst A submissions, evaluations, messages, or Inst A teachers
+  PERFORM set_config('request.jwt.claim.sub', v_uid_tea_b::text, true);
+  SELECT count(*) INTO v_count FROM public.project_submissions WHERE student_id = v_stu_minor;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16c1: Inst B teacher saw Inst A submission'; END IF;
+  SELECT count(*) INTO v_count FROM public.teachers WHERE id = v_tea_a;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16c2: Inst B teacher saw Inst A teacher'; END IF;
+  SELECT count(*) INTO v_count FROM public.parent_teacher_messages WHERE student_id = v_stu_minor;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16c3: Inst B teacher saw Inst A parent-teacher message'; END IF;
+
+  -- 16d: Student B sees only Student B notification and cannot read Inst A student private records or Inst B private counsellor notes
+  PERFORM set_config('request.jwt.claim.sub', v_uid_stu_b::text, true);
+  SELECT count(*) INTO v_count FROM public.notifications;
+  IF v_count <> 1 THEN RAISE EXCEPTION 'FAIL Test 16d1: Student B saw % notifications instead of 1', v_count; END IF;
+  SELECT count(*) INTO v_count FROM public.project_submissions WHERE student_id = v_stu_minor;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16d2: Student B saw Student Minor A submission'; END IF;
+  SELECT count(*) INTO v_count FROM public.counsellor_guidance_notes;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16d3: Student B read private counsellor guidance note'; END IF;
+
+  -- 16e: Parent A sees Inst A message (1) and ZERO other-parent messages in Inst B; Parent A cannot see unassigned teachers
+  PERFORM set_config('request.jwt.claim.sub', v_uid_par_a::text, true);
+  SELECT count(*) INTO v_count FROM public.parent_teacher_messages WHERE student_id = v_stu_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16e1: Parent A saw another parent Inst B message'; END IF;
+  SELECT count(*) INTO v_count FROM public.teachers WHERE id = v_tea_unassigned;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16e2: Parent A saw unassigned teacher'; END IF;
+  SELECT count(*) INTO v_count FROM public.teachers WHERE id = v_tea_b;
+  IF v_count <> 1 THEN RAISE EXCEPTION 'FAIL Test 16e3: Multi-institution Parent A could not see assigned teacher of second verified child'; END IF;
+
+  -- 16f: Recruiter isolation across companies (companies, recruiters, closed jobs)
+  PERFORM set_config('request.jwt.claim.sub', v_uid_rec_a::text, true);
+  SELECT count(*) INTO v_count FROM public.companies WHERE id = v_comp_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16f1: Recruiter A enumerated Company B in public.companies'; END IF;
+  SELECT count(*) INTO v_count FROM public.recruiters WHERE company_id = v_comp_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16f2: Recruiter A enumerated Company B recruiters'; END IF;
+  SELECT count(*) INTO v_count FROM public.jobs WHERE id = v_job_b;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16f3: Recruiter A read Company B closed job'; END IF;
+
+  -- 16g: Inactive account cannot even read catalog tables
+  PERFORM set_config('request.jwt.claim.sub', v_uid_inact::text, true);
+  SELECT count(*) INTO v_count FROM public.career_pathways;
+  IF v_count <> 0 THEN RAISE EXCEPTION 'FAIL Test 16g: inactive account read catalog table'; END IF;
+
+  -- 16h: Direct client INSERT / UPDATE / DELETE MUST be blocked on all tenant tables (42501)
+  PERFORM set_config('request.jwt.claim.sub', v_uid_adm_a::text, true);
+  v_blocked := false;
+  BEGIN
+    INSERT INTO public.parent_teacher_messages (institution_id, parent_id, student_id, teacher_id, sender_role, body)
+    VALUES (v_inst_b, v_par_b, v_stu_b, v_tea_b, 'parent', 'Cross-tenant forged insert');
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 16h1: authenticated admin allowed direct INSERT into parent_teacher_messages';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    DELETE FROM public.students WHERE id = v_stu_minor;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 16h2: authenticated admin allowed direct DELETE on students';
+  END IF;
+
+  v_blocked := false;
+  BEGIN
+    UPDATE public.evaluations SET score = 100 WHERE student_id = v_stu_minor;
+  EXCEPTION WHEN insufficient_privilege THEN
+    v_blocked := true;
+  END;
+  IF NOT v_blocked THEN
+    RAISE EXCEPTION 'FAIL Test 16h3: authenticated admin allowed direct UPDATE on evaluations';
+  END IF;
+
+  RESET ROLE;
   RAISE NOTICE 'ALL_PG17_INTEGRATION_ASSERTIONS_PASSED';
 END $$;

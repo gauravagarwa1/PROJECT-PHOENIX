@@ -823,6 +823,254 @@ GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_active_recruiter_for_company(uui
 REVOKE ALL ON FUNCTION public.phoenix_rls_can_recruiter_discover_student(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.phoenix_rls_can_recruiter_discover_student(uuid) TO authenticated;
 
+CREATE OR REPLACE FUNCTION public.phoenix_rls_has_active_account()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.auth_user_id = auth.uid()
+         AND a.is_active = true
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_inst_admin(p_institution_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_institution_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.institution_id = p_institution_id
+         AND a.primary_role = 'admin'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_owning_parent(p_parent_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_parent_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.parents p
+       JOIN public.accounts a ON a.id = p.account_id
+       WHERE p.id = p_parent_id
+         AND p.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'parent'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_inst_admin_for_parent(p_parent_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_parent_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.guardian_links gl
+       JOIN public.accounts a ON a.institution_id = gl.institution_id
+       WHERE gl.parent_id = p_parent_id
+         AND gl.revoked_at IS NULL
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'admin'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_owning_teacher(p_teacher_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_teacher_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.teachers t
+       JOIN public.accounts a ON a.id = t.account_id AND a.institution_id = t.institution_id
+       WHERE t.id = p_teacher_id
+         AND t.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'teacher'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_parent_or_student_assigned_teacher(p_teacher_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_teacher_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND (
+       EXISTS (
+         SELECT 1
+         FROM public.teacher_assignments ta
+         JOIN public.students s ON s.id = ta.student_id AND s.institution_id = ta.institution_id
+         JOIN public.accounts a ON a.id = s.account_id
+         WHERE ta.teacher_id = p_teacher_id
+           AND ta.is_active = true
+           AND s.is_active = true
+           AND a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.primary_role = 'student'
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM public.teacher_assignments ta
+         JOIN public.guardian_links gl ON gl.student_id = ta.student_id AND gl.institution_id = ta.institution_id
+         JOIN public.parents p ON p.id = gl.parent_id
+         JOIN public.accounts a ON a.id = p.account_id
+         WHERE ta.teacher_id = p_teacher_id
+           AND ta.is_active = true
+           AND gl.revoked_at IS NULL
+           AND p.is_active = true
+           AND a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.primary_role = 'parent'
+       )
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_owning_counsellor(p_counsellor_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_counsellor_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.counsellors c
+       JOIN public.accounts a ON a.id = c.account_id AND a.institution_id = c.institution_id
+       WHERE c.id = p_counsellor_id
+         AND c.is_active = true
+         AND a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role = 'counsellor'
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_student_or_parent_for_counsellor(p_counsellor_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT p_counsellor_id IS NOT NULL
+     AND auth.uid() IS NOT NULL
+     AND (
+       EXISTS (
+         SELECT 1
+         FROM public.guidance_meetings gm
+         JOIN public.students s ON s.id = gm.student_id AND s.institution_id = gm.institution_id
+         JOIN public.accounts a ON a.id = s.account_id
+         WHERE gm.counsellor_id = p_counsellor_id
+           AND s.is_active = true
+           AND a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.primary_role = 'student'
+       )
+       OR EXISTS (
+         SELECT 1
+         FROM public.guidance_meetings gm
+         JOIN public.guardian_links gl ON gl.student_id = gm.student_id AND gl.institution_id = gm.institution_id
+         JOIN public.parents p ON p.id = gl.parent_id
+         JOIN public.accounts a ON a.id = p.account_id
+         WHERE gm.counsellor_id = p_counsellor_id
+           AND gl.revoked_at IS NULL
+           AND p.is_active = true
+           AND a.auth_user_id = auth.uid()
+           AND a.is_active = true
+           AND a.primary_role = 'parent'
+       )
+     );
+$$;
+
+CREATE OR REPLACE FUNCTION public.phoenix_rls_is_non_recruiter_active()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = ''
+SET row_security = off
+AS $$
+  SELECT auth.uid() IS NOT NULL
+     AND EXISTS (
+       SELECT 1
+       FROM public.accounts a
+       WHERE a.auth_user_id = auth.uid()
+         AND a.is_active = true
+         AND a.primary_role <> 'recruiter'
+     );
+$$;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_has_active_account() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_has_active_account() TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_inst_admin(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_inst_admin(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_owning_parent(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_owning_parent(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_inst_admin_for_parent(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_inst_admin_for_parent(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_owning_teacher(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_owning_teacher(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_parent_or_student_assigned_teacher(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_parent_or_student_assigned_teacher(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_owning_counsellor(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_owning_counsellor(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_student_or_parent_for_counsellor(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_student_or_parent_for_counsellor(uuid) TO authenticated;
+
+REVOKE ALL ON FUNCTION public.phoenix_rls_is_non_recruiter_active() FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.phoenix_rls_is_non_recruiter_active() TO authenticated;
+
 -- ---------------------------------------------------------------------------
 -- 6. Multi-Tenant & 6-Role RLS Policies (Delegated Strictly to Trusted Helpers)
 -- ---------------------------------------------------------------------------
@@ -836,7 +1084,7 @@ CREATE POLICY p2_institutions_select_scoped ON public.institutions
 
 CREATE POLICY p2_students_select_self ON public.students
   FOR SELECT TO authenticated
-  USING (public.phoenix_rls_is_self_account(account_id));
+  USING (public.phoenix_rls_is_owning_active_student(id));
 
 CREATE POLICY p2_students_select_assigned_teacher ON public.students
   FOR SELECT TO authenticated
@@ -898,9 +1146,187 @@ CREATE POLICY p2_projects_select_scoped ON public.projects
     OR public.phoenix_rls_is_inst_member(institution_id)
   );
 
-CREATE POLICY p2_catalog_authenticated_read_careers ON public.career_pathways FOR SELECT TO authenticated USING (true);
-CREATE POLICY p2_catalog_authenticated_read_specs ON public.higher_ed_specializations FOR SELECT TO authenticated USING (true);
-CREATE POLICY p2_catalog_authenticated_read_mentors ON public.mentors FOR SELECT TO authenticated USING (true);
+CREATE POLICY p2_academic_years_select_scoped ON public.academic_years
+  FOR SELECT TO authenticated
+  USING (public.phoenix_rls_can_access_institution(institution_id));
+
+CREATE POLICY p2_classes_select_scoped ON public.classes
+  FOR SELECT TO authenticated
+  USING (public.phoenix_rls_can_access_institution(institution_id));
+
+CREATE POLICY p2_cohorts_select_scoped ON public.cohorts
+  FOR SELECT TO authenticated
+  USING (public.phoenix_rls_can_access_institution(institution_id));
+
+CREATE POLICY p2_companies_select_scoped ON public.companies
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_active_recruiter_for_company(id)
+    OR (
+      is_active = true
+      AND verified_partner = true
+      AND public.phoenix_rls_is_non_recruiter_active()
+    )
+  );
+
+CREATE POLICY p2_recruiters_select_company_only ON public.recruiters
+  FOR SELECT TO authenticated
+  USING (public.phoenix_rls_is_active_recruiter_for_company(company_id));
+
+CREATE POLICY p2_teachers_select_scoped ON public.teachers
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_teacher(id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+    OR public.phoenix_rls_is_parent_or_student_assigned_teacher(id)
+  );
+
+CREATE POLICY p2_parents_select_scoped ON public.parents
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_parent(id)
+    OR public.phoenix_rls_is_inst_admin_for_parent(id)
+  );
+
+CREATE POLICY p2_counsellors_select_scoped ON public.counsellors
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_counsellor(id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+    OR public.phoenix_rls_is_student_or_parent_for_counsellor(id)
+  );
+
+CREATE POLICY p2_guardian_links_select_scoped ON public.guardian_links
+  FOR SELECT TO authenticated
+  USING (
+    revoked_at IS NULL
+    AND (
+      public.phoenix_rls_is_owning_parent(parent_id)
+      OR public.phoenix_rls_is_owning_active_student(student_id)
+      OR public.phoenix_rls_is_inst_admin(institution_id)
+    )
+  );
+
+CREATE POLICY p2_teacher_assignments_select_scoped ON public.teacher_assignments
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_teacher(teacher_id)
+    OR public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+  );
+
+CREATE POLICY p2_project_assignments_select_scoped ON public.project_assignments
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+    OR (
+      status = 'approved'
+      AND public.phoenix_rls_can_recruiter_discover_student(student_id)
+    )
+  );
+
+CREATE POLICY p2_project_submissions_select_scoped ON public.project_submissions
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+  );
+
+CREATE POLICY p2_evaluations_select_scoped ON public.evaluations
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+  );
+
+CREATE POLICY p2_skills_select_scoped ON public.skills
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+    OR public.phoenix_rls_can_recruiter_discover_student(student_id)
+  );
+
+CREATE POLICY p2_career_assessments_select_scoped ON public.career_assessments
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+  );
+
+CREATE POLICY p2_career_prep_profiles_select_scoped ON public.career_prep_profiles
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+  );
+
+CREATE POLICY p2_mentorship_requests_select_scoped ON public.mentorship_requests
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+  );
+
+CREATE POLICY p2_guidance_meetings_select_scoped ON public.guidance_meetings
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_owning_counsellor(counsellor_id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+  );
+
+CREATE POLICY p2_parent_teacher_messages_select_scoped ON public.parent_teacher_messages
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_parent(parent_id)
+    OR public.phoenix_rls_is_owning_teacher(teacher_id)
+    OR public.phoenix_rls_is_inst_admin(institution_id)
+  );
+
+CREATE POLICY p2_student_portfolios_select_scoped ON public.student_portfolios
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+    OR (
+      visibility = 'consented_recruiters'
+      AND public.phoenix_rls_can_recruiter_discover_student(student_id)
+    )
+  );
+
+CREATE POLICY p2_student_timeline_events_select_scoped ON public.student_timeline_events
+  FOR SELECT TO authenticated
+  USING (
+    public.phoenix_rls_is_owning_active_student(student_id)
+    OR public.phoenix_rls_is_verified_guardian_for_student(student_id)
+    OR public.phoenix_rls_is_assigned_teacher_for_student(student_id)
+    OR public.phoenix_rls_is_inst_staff_for_student(student_id)
+  );
+
+CREATE POLICY p2_catalog_authenticated_read_learning_resources
+  ON public.learning_resources FOR SELECT TO authenticated
+  USING (public.phoenix_rls_has_active_account());
+
+CREATE POLICY p2_catalog_authenticated_read_opportunities
+  ON public.opportunities FOR SELECT TO authenticated
+  USING (public.phoenix_rls_has_active_account());
+
+CREATE POLICY p2_catalog_authenticated_read_careers ON public.career_pathways FOR SELECT TO authenticated USING (public.phoenix_rls_has_active_account());
+CREATE POLICY p2_catalog_authenticated_read_specs ON public.higher_ed_specializations FOR SELECT TO authenticated USING (public.phoenix_rls_has_active_account());
+CREATE POLICY p2_catalog_authenticated_read_mentors ON public.mentors FOR SELECT TO authenticated USING (public.phoenix_rls_has_active_account());
 
 -- Explicit deny-all client policies on server-only security, archive, migration & operational tables
 DO $$

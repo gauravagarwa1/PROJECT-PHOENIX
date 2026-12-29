@@ -56,6 +56,8 @@ export interface DemoAccount {
   avatarInitials: string;
   linkedProfileId: string;
   institution?: string;
+  institutionId?: string;
+  companyId?: string;
   createdAt?: string;
   sessionGeneration?: number;
   passwordUpdatedAt?: string;
@@ -103,6 +105,9 @@ export interface ProjectDefinition {
   isIndustryChallenge?: boolean;
   companyName?: string;
   featured?: boolean;
+  institution?: string;
+  institutionId?: string;
+  isGlobalCatalog?: boolean;
 }
 
 export interface CriterionScores {
@@ -231,6 +236,7 @@ export interface StudentProfile {
   dobVerified?: boolean; // Explicit false blocks adult eligibility even if age/DOB exists
   isDemo?: boolean;
   institution: string;
+  institutionId?: string;
   stream?: StreamType;
   degree?: string;
   specialization?: string;
@@ -260,6 +266,7 @@ export interface TeacherProfile {
   department: string;
   classesHandled: string[];
   institution: string;
+  institutionId?: string;
   bio: string;
 }
 
@@ -277,6 +284,7 @@ export interface CounsellorProfile {
   email: string;
   specialization: string;
   institution: string;
+  institutionId?: string;
 }
 
 export interface CareerPathway {
@@ -488,6 +496,7 @@ export interface GuardianInviteRecord {
   studentEmail: string;
   studentName: string;
   institution: string;
+  institutionId?: string;
   codeHash?: string;
   expiresAt: string;
   usedAt?: string;

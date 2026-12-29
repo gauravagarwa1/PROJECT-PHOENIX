@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   appendAuditLog,
-  isSameInstitution,
+  isSameTenantInstitution,
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
@@ -66,7 +66,7 @@ export async function POST(req: NextRequest) {
   }
 
   const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
-  if (!isSameInstitution(actorAccount?.institution, targetAccount.institution)) {
+  if (!isSameTenantInstitution(actorAccount, targetAccount)) {
     const blockedDb = appendAuditLog(db, {
       actorUserId: actor.accountId,
       actorRole: actor.role,

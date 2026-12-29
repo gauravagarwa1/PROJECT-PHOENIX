@@ -138,6 +138,16 @@ export async function requireAuthenticatedActor(
   }
 }
 
+export interface TenantEntity {
+  institution?: string | null;
+  institutionId?: string | null;
+}
+
+export interface CompanyEntity {
+  companyId?: string | null;
+  companyName?: string | null;
+}
+
 export function isSameInstitution(
   instA?: string | null,
   instB?: string | null
@@ -145,6 +155,44 @@ export function isSameInstitution(
   const a = instA?.trim().toLowerCase() ?? "";
   const b = instB?.trim().toLowerCase() ?? "";
   return Boolean(a && b && a === b);
+}
+
+/**
+ * Compares tenants using immutable `institutionId` first whenever both entities
+ * carry one (preventing display-name collisions such as two different "Delhi Public School"
+ * tenants from collapsing together). Falls back to exact trimmed-lowercase institution
+ * name only when legacy/unmigrated records do not both specify an `institutionId`.
+ */
+export function isSameTenantInstitution(
+  entityA?: TenantEntity | null,
+  entityB?: TenantEntity | null
+): boolean {
+  const idA = entityA?.institutionId?.trim().toLowerCase() ?? "";
+  const idB = entityB?.institutionId?.trim().toLowerCase() ?? "";
+  if (idA && idB) {
+    return idA === idB;
+  }
+  return isSameInstitution(entityA?.institution, entityB?.institution);
+}
+
+export function isSameCompany(
+  companyA?: CompanyEntity | null,
+  companyB?: CompanyEntity | null
+): boolean {
+  const idA = companyA?.companyId?.trim().toLowerCase() ?? "";
+  const idB = companyB?.companyId?.trim().toLowerCase() ?? "";
+  if (idA && idB) {
+    return idA === idB;
+  }
+  return isSameInstitution(companyA?.companyName, companyB?.companyName);
+}
+
+export function isSeedDemoJobId(jobId: string): boolean {
+  return SEED_DEMO_JOB_IDS.has(jobId);
+}
+
+export function isSeedDemoProfileId(profileId: string): boolean {
+  return SEED_DEMO_PROFILE_IDS.has(profileId);
 }
 
 export function resolveRecruiterCompanyName(
@@ -172,15 +220,17 @@ export function canRecruiterAccessJob(
 
   if (actor.role === "admin") {
     if (isDemoActor) return true;
-    const actorInstitution = actorAccount?.institution?.trim();
-    if (!actorInstitution) return false;
+    const hasActorTenant = Boolean(
+      actorAccount?.institutionId?.trim() || actorAccount?.institution?.trim()
+    );
+    if (!hasActorTenant) return false;
     return (
       !SEED_DEMO_JOB_IDS.has(job.id) &&
       Boolean(job.createdByAccountId) &&
       db.accounts.some(
         (a) =>
           a.id === job.createdByAccountId &&
-          isSameInstitution(a.institution, actorInstitution)
+          isSameTenantInstitution(a, actorAccount)
       )
     );
   }
@@ -192,11 +242,21 @@ export function canRecruiterAccessJob(
   }
 
   if (SEED_DEMO_JOB_IDS.has(job.id)) return false;
+  if (
+    actorAccount?.companyId?.trim() &&
+    job.companyId?.trim() &&
+    actorAccount.companyId.trim().toLowerCase() !== job.companyId.trim().toLowerCase()
+  ) {
+    return false;
+  }
   if (job.recruiterProfileId) {
     return job.recruiterProfileId === actor.linkedProfileId;
   }
   const actorCompany = resolveRecruiterCompanyName(actor, db);
-  return isSameInstitution(job.companyName, actorCompany);
+  return isSameCompany(
+    { companyId: actorAccount?.companyId, companyName: actorCompany },
+    job
+  );
 }
 
 export function canAccessNotification(
@@ -312,33 +372,57 @@ export function canAccessStudentRecord(
   student: StudentProfile,
   db: PhoenixDatabase
 ): boolean {
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  const isDemoActor = Boolean(
+    actor.isDemo ||
+      actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+      actorAccount?.isDemo
+  );
+
   switch (actor.role) {
     case "student":
       return student.id === actor.linkedProfileId;
     case "parent": {
       const parent = db.parents.find((p) => p.id === actor.linkedProfileId);
-      return Boolean(parent && parent.childStudentId === student.id);
+      if (!parent || parent.childStudentId !== student.id) return false;
+      if (!isDemoActor && (student.isDemo || SEED_DEMO_PROFILE_IDS.has(student.id))) {
+        return false;
+      }
+      return true;
     }
-    case "teacher":
-      return (
+    case "teacher": {
+      const isAssigned =
         student.teacherIds.includes(actor.linkedProfileId) ||
         db.studentProjects.some(
           (sp) =>
             sp.studentId === student.id &&
             sp.assignedByTeacherId === actor.linkedProfileId
-        )
+        );
+      if (!isAssigned) return false;
+      if (isDemoActor) return true;
+      const teacherProfile = db.teachers.find((t) => t.id === actor.linkedProfileId);
+      const teacherTenant = teacherProfile ?? actorAccount;
+      return Boolean(teacherTenant && isSameTenantInstitution(teacherTenant, student));
+    }
+    case "counsellor": {
+      if (student.counsellorId !== actor.linkedProfileId) return false;
+      if (isDemoActor) return true;
+      const counsellorProfile = db.counsellors.find((c) => c.id === actor.linkedProfileId);
+      const counsellorTenant = counsellorProfile ?? actorAccount;
+      return Boolean(
+        counsellorTenant && isSameTenantInstitution(counsellorTenant, student)
       );
-    case "counsellor":
-      return student.counsellorId === actor.linkedProfileId;
+    }
     case "admin": {
-      if (actor.isDemo) return true;
-      const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
-      if (!actorAccount?.institution?.trim()) return false;
-      return isSameInstitution(actorAccount.institution, student.institution);
+      if (isDemoActor) return true;
+      if (!actorAccount?.institutionId?.trim() && !actorAccount?.institution?.trim()) {
+        return false;
+      }
+      return isSameTenantInstitution(actorAccount, student);
     }
     case "recruiter":
       return isDiscoverableCandidate(student, {
-        includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+        includeDemo: isDemoActor,
         accounts: db.accounts,
       });
   }
@@ -444,11 +528,14 @@ export function scopeDatabaseForActor(
         return actor.role === "admin" || a.id === actor.accountId || isDemoAccount(a);
       }
       if (actor.role === "admin") {
+        const hasActorTenant = Boolean(
+          actorAccount?.institutionId?.trim() || actorInstitution
+        );
         return (
           !isDemoAccount(a) &&
           !demoProfileIds.has(a.linkedProfileId) &&
-          Boolean(actorInstitution) &&
-          (a.institution?.trim().toLowerCase() ?? "") === actorInstitution
+          hasActorTenant &&
+          isSameTenantInstitution(a, actorAccount)
         );
       }
       return a.id === actor.accountId;
@@ -470,10 +557,10 @@ export function scopeDatabaseForActor(
     visibleStudents = db.students
       .filter((s) => {
         if (!isDemoActor) {
-          if (demoProfileIds.has(s.id)) return false;
+          if (demoProfileIds.has(s.id) || s.isDemo) return false;
           if (
             actor.role === "admin" &&
-            (!actorInstitution || s.institution.trim().toLowerCase() !== actorInstitution)
+            (!actorAccount || !isSameTenantInstitution(actorAccount, s))
           ) {
             return false;
           }
@@ -507,35 +594,27 @@ export function scopeDatabaseForActor(
 
   const visibleJobs = isDemoActor
     ? db.jobs
-    : actor.role === "recruiter"
+    : actor.role === "recruiter" || actor.role === "admin"
       ? db.jobs.filter((j) => canRecruiterAccessJob(actor, j, db))
       : actor.role === "student"
         ? db.jobs.filter((j) => !SEED_DEMO_JOB_IDS.has(j.id))
-        : actor.role === "admin"
-          ? db.jobs.filter(
-              (j) =>
-                !SEED_DEMO_JOB_IDS.has(j.id) &&
-                Boolean(j.createdByAccountId) &&
-                db.accounts.some(
-                  (a) =>
-                    a.id === j.createdByAccountId &&
-                    isSameInstitution(a.institution, actorInstitution)
-                )
-            )
-          : [];
+        : [];
 
   const visibleJobIds = new Set(visibleJobs.map((j) => j.id));
+
+  const actorCompanyId = actorAccount?.companyId?.trim().toLowerCase() ?? "";
+  const actorCompanyName = resolveRecruiterCompanyName(actor, db).trim().toLowerCase();
 
   const visibleCompanies = isDemoActor
     ? db.companies
     : actor.role === "recruiter"
-      ? db.companies.filter(
-          (c) =>
-            !SEED_DEMO_COMPANY_IDS.has(c.id) &&
-            (!actorInstitution ||
-              c.name.trim().toLowerCase() === actorInstitution ||
-              actorAccount?.title.toLowerCase().includes(c.name.trim().toLowerCase()))
-        )
+      ? db.companies.filter((c) => {
+          if (SEED_DEMO_COMPANY_IDS.has(c.id)) return false;
+          if (actorCompanyId) {
+            return c.id.trim().toLowerCase() === actorCompanyId;
+          }
+          return Boolean(actorCompanyName) && c.name.trim().toLowerCase() === actorCompanyName;
+        })
       : db.companies.filter((c) => !SEED_DEMO_COMPANY_IDS.has(c.id));
 
   const visibleApplications =
@@ -611,8 +690,8 @@ export function scopeDatabaseForActor(
         ? db.teachers.filter(
             (t) =>
               !demoProfileIds.has(t.id) &&
-              Boolean(actorInstitution) &&
-              t.institution.trim().toLowerCase() === actorInstitution
+              Boolean(actorAccount && (actorAccount.institutionId?.trim() || actorInstitution)) &&
+              isSameTenantInstitution(t, actorAccount)
           )
         : actor.role === "student" || actor.role === "parent"
           ? db.teachers.filter((t) =>
@@ -628,14 +707,23 @@ export function scopeDatabaseForActor(
         ? db.counsellors.filter(
             (c) =>
               !demoProfileIds.has(c.id) &&
-              Boolean(actorInstitution) &&
-              c.institution.trim().toLowerCase() === actorInstitution
+              Boolean(actorAccount && (actorAccount.institutionId?.trim() || actorInstitution)) &&
+              isSameTenantInstitution(c, actorAccount)
           )
         : actor.role === "student" || actor.role === "parent"
           ? db.counsellors.filter((c) =>
               visibleStudents.some((st) => st.counsellorId === c.id)
             )
           : [];
+
+  const visibleProjects = isDemoActor
+    ? db.projects
+    : db.projects.filter((p) => {
+        if (!p.institution && !p.institutionId && p.isGlobalCatalog !== false) {
+          return true;
+        }
+        return Boolean(actorAccount && isSameTenantInstitution(p, actorAccount));
+      });
 
   const visibleGuidanceMeetings =
     actor.role === "counsellor" || actor.role === "admin"
@@ -670,7 +758,7 @@ export function scopeDatabaseForActor(
     teachers: visibleTeachers,
     parents: visibleParents,
     counsellors: visibleCounsellors,
-    projects: db.projects,
+    projects: visibleProjects,
     studentProjects: visibleStudentProjects,
     certificates: visibleCertificates,
     careers: db.careers,

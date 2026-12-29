@@ -57,6 +57,7 @@ export function issueGuardianInviteForStudent(
     studentEmail: student.email.toLowerCase(),
     studentName: student.name,
     institution: student.institution,
+    institutionId: student.institutionId,
     codeHash,
     expiresAt,
     createdByUserId: actor.accountId,
