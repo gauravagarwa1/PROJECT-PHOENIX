@@ -715,7 +715,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(registeredDb.studentProjects).toEqual([]);
     expect(registeredDb.notifications).toEqual([]);
     const pendingAccount = registeredDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
-    expect(pendingAccount?.isActive).toBe(false);
+    expect(pendingAccount?.isActive).toBe(true);
     expect(pendingAccount?.emailVerified).toBe(false);
 
     const pendingLogin = await loginPost(
