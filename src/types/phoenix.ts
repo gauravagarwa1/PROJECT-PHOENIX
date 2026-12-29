@@ -50,6 +50,7 @@ export interface DemoAccount {
   passwordHash?: string; // scrypt salted hash (`salt:hash`)
   isDemo?: boolean;
   isActive?: boolean;
+  emailVerified?: boolean;
   role: UserRole;
   name: string;
   title: string;
@@ -490,6 +491,16 @@ export interface PasswordResetRecord {
   deliveryMethod: "email" | "admin_assisted" | "dev_local";
 }
 
+export interface EmailVerificationRecord {
+  id: string;
+  accountId: string;
+  email: string;
+  tokenHash: string;
+  expiresAt: string;
+  usedAt?: string;
+  createdAt: string;
+}
+
 export interface GuardianInviteRecord {
   id: string;
   studentId: string;
@@ -548,6 +559,7 @@ export interface PhoenixDatabase {
   notifications: NotificationItem[];
   revokedSessions?: RevokedSessionRecord[];
   passwordResets?: PasswordResetRecord[];
+  emailVerifications?: EmailVerificationRecord[];
   guardianInvites?: GuardianInviteRecord[];
   parentTeacherMessages?: ParentTeacherMessage[];
   consentRecords?: ConsentRecord[];

@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   appendAuditLog,
   isSameTenantInstitution,
+  isSeedDemoProfileId,
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
@@ -91,10 +92,34 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+  const actorIsDemo = Boolean(
+    actor.isDemo ||
+      actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+      actorAccount?.isDemo
+  );
+  const studentIsDemo = Boolean(
+    student.isDemo ||
+      isSeedDemoProfileId(student.id) ||
+      db.accounts.some(
+        (a) =>
+          a.linkedProfileId === student.id &&
+          (a.isDemo || a.email.toLowerCase().endsWith("@phoenix.demo"))
+      )
+  );
+  if (actorIsDemo !== studentIsDemo) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error: "Forbidden: demo and customer accounts cannot cross tenant invitation boundaries.",
+      },
+      { status: 403 }
+    );
+  }
+
   if (actor.role === "admin") {
-    const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
     if (
-      !actor.isDemo &&
+      !actorIsDemo &&
       !isSameTenantInstitution(actorAccount, student)
     ) {
       return NextResponse.json(

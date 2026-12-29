@@ -87,6 +87,19 @@ export async function requireAuthenticatedActor(
       };
     }
 
+    if (!account.isDemo && account.emailVerified === false) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            ok: false,
+            error: "Email verification is required before accessing this account.",
+          },
+          { status: 403 }
+        ),
+      };
+    }
+
     if ((payload.gen ?? 0) !== (account.sessionGeneration ?? 0)) {
       return {
         ok: false,
@@ -378,6 +391,21 @@ export function canAccessStudentRecord(
       actor.email.toLowerCase().endsWith("@phoenix.demo") ||
       actorAccount?.isDemo
   );
+  const isDemoStudent = Boolean(
+    student.isDemo ||
+      SEED_DEMO_PROFILE_IDS.has(student.id) ||
+      db.accounts.some(
+        (a) =>
+          a.linkedProfileId === student.id &&
+          (a.isDemo || a.email.toLowerCase().endsWith("@phoenix.demo"))
+      )
+  );
+
+  // Non-demo customer accounts must never access or mutate seeded demo student records
+  // even when they share a default institution display name such as "Phoenix International School".
+  if (!isDemoActor && isDemoStudent) {
+    return false;
+  }
 
   switch (actor.role) {
     case "student":

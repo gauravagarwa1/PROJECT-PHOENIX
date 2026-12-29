@@ -16,10 +16,12 @@ import {
   resetServerDb,
   writeServerDb,
 } from "@/lib/serverDb";
-import { POST as phoenixPost } from "@/app/api/phoenix/route";
+import { GET as phoenixGet, POST as phoenixPost } from "@/app/api/phoenix/route";
 import { POST as guardianInvitePost } from "@/app/api/auth/guardian-invite/route";
 import { POST as adminResetLinkPost } from "@/app/api/auth/admin-reset-link/route";
 import { GET as candidatesGet } from "@/app/api/candidates/route";
+import { POST as evaluatePost } from "@/app/api/evaluate/route";
+import { GET as eventsGet } from "@/app/api/events/route";
 import {
   CounsellorProfile,
   DemoAccount,
@@ -750,5 +752,283 @@ describe("Multi-Tenant & Cross-Institution Isolation Security Suite", () => {
     expect(adminCandJson.candidates.some((c: { id: string }) => c.id === stuInstA.id)).toBe(true);
     expect(adminCandJson.candidates.some((c: { id: string }) => c.id === stuInstB.id)).toBe(false);
     expect(adminCandJson.candidates.some((c: { id: string }) => c.id === "grad-rohan")).toBe(false);
+  });
+
+  it("blocks unverified non-demo accounts across protected APIs even with valid signed tokens while preserving demo account access", async () => {
+    const base = await readServerDb();
+
+    const unverifiedAdmin: DemoAccount = {
+      id: "acc-unverified-adm",
+      email: "pending.admin@phoenixschool.org",
+      isDemo: false,
+      isActive: true,
+      emailVerified: false,
+      role: "admin",
+      name: "Pending Admin",
+      title: "Admin · North Academy",
+      avatarInitials: "PA",
+      linkedProfileId: "adm-unverified",
+      institution: "North Academy",
+      institutionId: "inst-north",
+      sessionGeneration: 0,
+    };
+
+    const unverifiedStudentAcc: DemoAccount = {
+      id: "acc-unverified-stu",
+      email: "pending.stu@north.edu",
+      isDemo: false,
+      isActive: true,
+      emailVerified: false,
+      role: "student",
+      name: "Pending Student",
+      title: "Class 10 Learner",
+      avatarInitials: "PS",
+      linkedProfileId: "stu-unverified-1",
+      institution: "North Academy",
+      institutionId: "inst-north",
+      sessionGeneration: 0,
+    };
+
+    const unverifiedStudentProfile: StudentProfile = {
+      ...base.students[0],
+      id: "stu-unverified-1",
+      name: "Pending Student",
+      email: "pending.stu@north.edu",
+      institution: "North Academy",
+      institutionId: "inst-north",
+      isDemo: false,
+      teacherIds: [],
+      counsellorId: undefined,
+      parentId: undefined,
+    };
+
+    await writeServerDb({
+      ...base,
+      accounts: [unverifiedAdmin, unverifiedStudentAcc, ...base.accounts],
+      students: [unverifiedStudentProfile, ...base.students],
+    });
+
+    const signedUnverifiedAdminToken = signSessionToken({
+      accountId: unverifiedAdmin.id,
+      role: "admin",
+      email: unverifiedAdmin.email,
+      name: unverifiedAdmin.name,
+      linkedProfileId: unverifiedAdmin.linkedProfileId,
+      isDemo: false,
+      gen: 0,
+    });
+    const signedUnverifiedStuToken = signSessionToken({
+      accountId: unverifiedStudentAcc.id,
+      role: "student",
+      email: unverifiedStudentAcc.email,
+      name: unverifiedStudentAcc.name,
+      linkedProfileId: unverifiedStudentAcc.linkedProfileId,
+      isDemo: false,
+      gen: 0,
+    });
+
+    // Valid signed session tokens for unverified non-demo accounts MUST be rejected with 403 across all protected APIs
+    expect(
+      (await phoenixGet(makeReq("http://localhost/api/phoenix", { token: signedUnverifiedStuToken }))).status
+    ).toBe(403);
+    expect(
+      (
+        await phoenixPost(
+          makeReq("http://localhost/api/phoenix", {
+            method: "POST",
+            token: signedUnverifiedStuToken,
+            body: { action: "toggle_bookmark", studentId: unverifiedStudentProfile.id, projectId: "proj-smart-water" },
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (await candidatesGet(makeReq("http://localhost/api/candidates", { token: signedUnverifiedAdminToken }))).status
+    ).toBe(403);
+    expect(
+      (
+        await evaluatePost(
+          makeReq("http://localhost/api/evaluate", {
+            method: "POST",
+            token: signedUnverifiedStuToken,
+            body: { projectId: "proj-smart-water", progress: {} },
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (await eventsGet(makeReq("http://localhost/api/events", { token: signedUnverifiedStuToken }))).status
+    ).toBe(403);
+    expect(
+      (
+        await guardianInvitePost(
+          makeReq("http://localhost/api/auth/guardian-invite", {
+            method: "POST",
+            token: signedUnverifiedStuToken,
+            body: {},
+          })
+        )
+      ).status
+    ).toBe(403);
+    expect(
+      (
+        await adminResetLinkPost(
+          makeReq("http://localhost/api/auth/admin-reset-link", {
+            method: "POST",
+            token: signedUnverifiedAdminToken,
+            body: { accountId: unverifiedStudentAcc.id },
+          })
+        )
+      ).status
+    ).toBe(403);
+
+    // Once emailVerified becomes true, authorized operations succeed cleanly
+    const curDb = await readServerDb();
+    await writeServerDb({
+      ...curDb,
+      accounts: curDb.accounts.map((a) =>
+        a.id === unverifiedStudentAcc.id || a.id === unverifiedAdmin.id
+          ? { ...a, emailVerified: true }
+          : a
+      ),
+    });
+    expect(
+      (await phoenixGet(makeReq("http://localhost/api/phoenix", { token: signedUnverifiedStuToken }))).status
+    ).toBe(200);
+    expect(
+      (
+        await guardianInvitePost(
+          makeReq("http://localhost/api/auth/guardian-invite", {
+            method: "POST",
+            token: signedUnverifiedStuToken,
+            body: {},
+          })
+        )
+      ).status
+    ).toBe(200);
+
+    // Seeded demo accounts retain intentional access without emailVerified blocking showcase workflows
+    const demoStuToken = signSessionToken({
+      accountId: "acc-student",
+      role: "student",
+      email: "student@phoenix.demo",
+      name: "Aarav Sharma",
+      linkedProfileId: "stu-aarav",
+      isDemo: true,
+      gen: 0,
+    });
+    expect(
+      (await phoenixGet(makeReq("http://localhost/api/phoenix", { token: demoStuToken }))).status
+    ).toBe(200);
+  });
+
+  it("blocks demo-to-customer and customer-to-demo IDORs even when sharing the default institution display name", async () => {
+    const base = await readServerDb();
+
+    // Real non-demo admin who registered using default display name "Phoenix International School"
+    const custAdminSameName: DemoAccount = {
+      id: "acc-cust-phx-name",
+      email: "admin@real-phoenix-customer.org",
+      isDemo: false,
+      isActive: true,
+      emailVerified: true,
+      role: "admin",
+      name: "Real Customer Admin",
+      title: "Admin · Phoenix International School",
+      avatarInitials: "RC",
+      linkedProfileId: "adm-cust-phx",
+      institution: "Phoenix International School",
+      sessionGeneration: 0,
+    };
+    const custStuAccount: DemoAccount = {
+      id: "acc-cust-stu-phx",
+      email: "stu@real-phoenix-customer.org",
+      isDemo: false,
+      isActive: true,
+      emailVerified: true,
+      role: "student",
+      name: "Real Customer Student",
+      title: "Class 10 Learner",
+      avatarInitials: "RS",
+      linkedProfileId: "stu-cust-phx",
+      institution: "Phoenix International School",
+      sessionGeneration: 0,
+    };
+
+    await writeServerDb({
+      ...base,
+      accounts: [custAdminSameName, custStuAccount, ...base.accounts],
+      students: [
+        {
+          ...base.students[0],
+          id: "stu-cust-phx",
+          name: "Real Customer Student",
+          email: "stu@real-phoenix-customer.org",
+          institution: "Phoenix International School",
+          isDemo: false,
+          teacherIds: [],
+          parentId: undefined,
+          counsellorId: undefined,
+        },
+        ...base.students,
+      ],
+    });
+
+    const custAdminToken = signSessionToken({
+      accountId: custAdminSameName.id,
+      role: "admin",
+      email: custAdminSameName.email,
+      name: custAdminSameName.name,
+      linkedProfileId: custAdminSameName.linkedProfileId,
+      isDemo: false,
+      gen: 0,
+    });
+    const demoAdminToken = signSessionToken({
+      accountId: "acc-admin",
+      role: "admin",
+      email: "admin@phoenix.demo",
+      name: "Vikram Malhotra",
+      linkedProfileId: "adm-vikram",
+      isDemo: true,
+      gen: 0,
+    });
+
+    // Customer admin at "Phoenix International School" CANNOT mutate demo stu-aarav or invite guardians for stu-aarav
+    const mutateDemoRes = await phoenixPost(
+      makeReq("http://localhost/api/phoenix", {
+        method: "POST",
+        token: custAdminToken,
+        body: { action: "toggle_bookmark", studentId: "stu-aarav", projectId: "proj-smart-water" },
+      })
+    );
+    expect(mutateDemoRes.status).toBe(403);
+
+    const inviteDemoRes = await guardianInvitePost(
+      makeReq("http://localhost/api/auth/guardian-invite", {
+        method: "POST",
+        token: custAdminToken,
+        body: { studentId: "stu-aarav" },
+      })
+    );
+    expect(inviteDemoRes.status).toBe(403);
+
+    // Demo admin CANNOT invite guardians for a customer student or trigger admin-reset-link on a customer account
+    const demoInviteCustRes = await guardianInvitePost(
+      makeReq("http://localhost/api/auth/guardian-invite", {
+        method: "POST",
+        token: demoAdminToken,
+        body: { studentId: "stu-cust-phx" },
+      })
+    );
+    expect(demoInviteCustRes.status).toBe(403);
+
+    const demoResetCustRes = await adminResetLinkPost(
+      makeReq("http://localhost/api/auth/admin-reset-link", {
+        method: "POST",
+        token: demoAdminToken,
+        body: { accountId: custStuAccount.id },
+      })
+    );
+    expect(demoResetCustRes.status).toBe(403);
   });
 });
