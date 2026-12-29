@@ -302,7 +302,7 @@ export default function RegisterPage() {
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-navy mb-1">
-                  {activeRole === "recruiter" ? "Company / Organization" : "School / University / Institution"}
+                  School / University / Institution
                 </label>
                 <input
                   type="text"
@@ -458,29 +458,6 @@ export default function RegisterPage() {
                 </div>
                 <div className="sm:col-span-3 text-[11px] text-navy-600">
                   For child safety, ask your student (in <strong>Profile &amp; Settings</strong>) or school administrator for a one-time Guardian Invitation Code.
-                </div>
-              </div>
-            )}
-
-            {activeRole === "recruiter" && (
-              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-navy mb-1">Company Name</label>
-                  <input
-                    type="text"
-                    {...register("companyName")}
-                    placeholder="e.g., Acme Analytics"
-                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-navy mb-1">Industry</label>
-                  <input
-                    type="text"
-                    {...register("industry")}
-                    placeholder="e.g., Fintech, CleanTech, SaaS"
-                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
-                  />
                 </div>
               </div>
             )}
