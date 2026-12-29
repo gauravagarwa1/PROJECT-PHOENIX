@@ -675,6 +675,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     delete process.env.SUPABASE_SECRET_KEY;
     process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE = "true";
     await resetServerDb();
+    const baselineDb = await readServerDb();
 
     const stuRes = await registerPost(
       makeRequest("http://localhost/api/auth/register", {
@@ -701,15 +702,19 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(stuJson.verificationRequired).toBe(true);
     expect(stuJson.developmentVerificationUrl).toContain("/verify-email?token=");
     const registeredDb = await readServerDb();
-    expect(registeredDb.students).toHaveLength(1);
-    expect(registeredDb.students[0].overallProgress).toBe(0);
-    expect(registeredDb.students[0].completedProjectsCount).toBe(0);
-    expect(registeredDb.students[0].streakDays).toBe(0);
-    expect(registeredDb.students[0].skills).toEqual([]);
-    expect(registeredDb.students[0].interests).toEqual([]);
-    expect(registeredDb.students[0].badges).toEqual([]);
-    expect(registeredDb.students[0].timeline).toEqual([]);
-    expect(registeredDb.students[0].bio).toBe("");
+    expect(registeredDb.students).toHaveLength(baselineDb.students.length + 1);
+    const newStudent = registeredDb.students.find(
+      (student) => student.email === "cleanslate.student@academy.edu"
+    );
+    expect(newStudent).toBeDefined();
+    expect(newStudent?.overallProgress).toBe(0);
+    expect(newStudent?.completedProjectsCount).toBe(0);
+    expect(newStudent?.streakDays).toBe(0);
+    expect(newStudent?.skills).toEqual([]);
+    expect(newStudent?.interests).toEqual([]);
+    expect(newStudent?.badges).toEqual([]);
+    expect(newStudent?.timeline).toEqual([]);
+    expect(newStudent?.bio).toBe("");
     expect(registeredDb.teachers).toEqual([]);
     expect(registeredDb.counsellors).toEqual([]);
     expect(registeredDb.studentProjects).toEqual([]);
