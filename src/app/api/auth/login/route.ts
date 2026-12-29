@@ -21,6 +21,7 @@ import {
   clearLoginRateKeys,
   extractClientIp,
   recordFailedLogin,
+  RateLimitUnavailableError,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
@@ -336,6 +337,9 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
+    if (err instanceof RateLimitUnavailableError) {
+      return NextResponse.json({ ok: false, error: "Sign-in protection is temporarily unavailable. Please try again shortly." }, { status: 503 });
+    }
     if (err instanceof RevisionConflictError) {
       return NextResponse.json(
         {
