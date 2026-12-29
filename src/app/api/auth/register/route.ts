@@ -400,7 +400,7 @@ export async function POST(req: NextRequest) {
       strictAudit: true,
     });
 
-    const verificationUrl = `${(process.env.NEXT_PUBLIC_APP_URL?.trim() || req.nextUrl.origin).replace(/\\/+$/, "")}/verify-email?token=${verificationToken}`;
+    const verificationUrl = \`\${(process.env.NEXT_PUBLIC_APP_URL?.trim() || req.nextUrl.origin).replace(/\/+$/, "")}/verify-email?token=\${verificationToken}\`;
     if (emailProviderConfigured) {
       const delivery = await sendEmailVerificationEmail(emailNorm, newAccount.name, verificationUrl);
       if (!delivery.sent) {
