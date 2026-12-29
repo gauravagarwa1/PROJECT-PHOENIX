@@ -105,6 +105,22 @@ export async function POST(req: NextRequest) {
     }
 
     const input = parsed.data;
+
+    // Public self-service registration must never grant institution or employer privileges.
+    // Teacher, counsellor, administrator, and recruiter accounts require a separately
+    // verified invitation/approval workflow; a client-supplied role is not proof of authority.
+    if (!["student", "parent"].includes(input.role)) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "This role requires an approved institution or organisation invitation. Please contact your Project Phoenix administrator.",
+          code: "ROLE_INVITATION_REQUIRED",
+        },
+        { status: 403 }
+      );
+    }
+
     const strength = validatePasswordStrength(input.password);
     if (!strength.valid) {
       return NextResponse.json({ ok: false, error: strength.message }, { status: 400 });
