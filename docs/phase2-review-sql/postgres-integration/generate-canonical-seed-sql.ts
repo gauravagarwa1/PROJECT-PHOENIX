@@ -33,14 +33,25 @@ const { buildSeededDatabase } = require(path.join(srcRoot, 'lib', 'serverDb.ts')
 };
 
 const seeded = buildSeededDatabase();
-const outPath = process.argv[2];
+const insertMode = process.argv.includes('--insert');
+const outPath = process.argv.slice(2).find((arg) => arg !== '--insert');
 if (!outPath) {
-  console.error('Usage: generate-canonical-seed-sql.ts <output-sql-path>');
+  console.error('Usage: generate-canonical-seed-sql.ts [--insert] <output-sql-path>');
   process.exit(1);
 }
 
 const b64 = Buffer.from(JSON.stringify(seeded), 'utf8').toString('base64');
-const sql = `-- Generated cleanly from canonical buildSeededDatabase() in src/lib/serverDb.ts
+const sql = insertMode
+  ? `-- Generated cleanly from canonical buildSeededDatabase() in src/lib/serverDb.ts
+INSERT INTO public.phoenix_state (id, revision, payload, updated_at)
+VALUES (
+  'main',
+  1,
+  convert_from(decode('${b64}', 'base64'), 'UTF8')::jsonb,
+  now()
+);
+`
+  : `-- Generated cleanly from canonical buildSeededDatabase() in src/lib/serverDb.ts
 SELECT public.write_phoenix_state_if_revision(
   0,
   1,

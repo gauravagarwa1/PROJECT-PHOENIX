@@ -985,7 +985,7 @@ ALTER TABLE public.password_resets FORCE ROW LEVEL SECURITY;
 CREATE TABLE public.login_rate_limits (
   bucket_key text PRIMARY KEY,
   scope text NOT NULL DEFAULT 'login' CHECK (scope IN ('login', 'forgot_password', 'reset_password', 'guardian_invite', 'verification', 'api')),
-  attempt_count integer NOT NULL DEFAULT 1 CHECK (attempt_count >= 0),
+  attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
   window_started_at timestamptz NOT NULL DEFAULT now(),
   blocked_until timestamptz,
   expires_at timestamptz NOT NULL DEFAULT (now() + interval '1 day'),

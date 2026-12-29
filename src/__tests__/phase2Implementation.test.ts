@@ -435,6 +435,7 @@ describe("[Static SQL Check] Phase 2 Review SQL Structural & Constraint Validati
     // M2 public.login_rate_limits schema must remain aligned with 20261226040000 runtime indexes & RPCs
     expect(m2).toContain("CREATE TABLE public.login_rate_limits");
     expect(m2).toContain("scope text NOT NULL DEFAULT 'login'");
+    expect(m2).toContain("attempt_count integer NOT NULL DEFAULT 0 CHECK (attempt_count >= 0)");
     expect(m2).toContain("expires_at timestamptz NOT NULL DEFAULT");
     expect(m2).toContain("DROP CONSTRAINT IF EXISTS consent_records_student_id_fkey");
     expect(runtimeSql).toContain("CREATE INDEX IF NOT EXISTS login_rate_limits_expires_idx");

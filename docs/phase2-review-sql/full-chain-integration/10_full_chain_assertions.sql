@@ -34,9 +34,70 @@ BEGIN
      OR to_regprocedure('public.check_and_record_rate_limit(text,text,integer,integer,integer)') IS NULL THEN
     RAISE EXCEPTION 'Runtime rate-limit table/RPC missing';
   END IF;
+  -- Verify complete public.login_rate_limits column, default, constraint & index contract
+  IF (
+    SELECT count(*)
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'login_rate_limits'
+      AND (
+        (column_name = 'bucket_key' AND data_type = 'text' AND is_nullable = 'NO')
+        OR (column_name = 'scope' AND data_type = 'text' AND is_nullable = 'NO' AND column_default LIKE '''login''%')
+        OR (column_name = 'attempt_count' AND data_type = 'integer' AND is_nullable = 'NO' AND column_default = '0')
+        OR (column_name = 'window_started_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default = 'now()')
+        OR (column_name = 'blocked_until' AND data_type = 'timestamp with time zone' AND is_nullable = 'YES')
+        OR (column_name = 'expires_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default IS NOT NULL)
+        OR (column_name = 'updated_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default = 'now()')
+      )
+  ) <> 7 THEN
+    RAISE EXCEPTION 'public.login_rate_limits column/nullability/default contract mismatch';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conrelid = 'public.login_rate_limits'::regclass AND contype = 'p'
+  ) OR (
+    SELECT count(*) FROM pg_constraint
+    WHERE conrelid = 'public.login_rate_limits'::regclass AND contype = 'c'
+  ) < 2 THEN
+    RAISE EXCEPTION 'public.login_rate_limits primary key or check constraints missing';
+  END IF;
+  IF to_regclass('public.login_rate_limits_expires_idx') IS NULL
+     OR to_regclass('public.login_rate_limits_scope_updated_idx') IS NULL THEN
+    RAISE EXCEPTION 'public.login_rate_limits runtime indexes missing';
+  END IF;
   IF NOT (SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid='public.phoenix_state'::regclass) THEN
     RAISE EXCEPTION 'phoenix_state must retain enabled and forced RLS';
   END IF;
+END $$;
+
+-- Functional verification of runtime scope/attempt_count/attempt constraints & RPC execution as service_role
+DO $$
+DECLARE
+  v_rl record;
+  v_constraint_rejected boolean := false;
+BEGIN
+  SET LOCAL ROLE service_role;
+  SELECT * INTO v_rl FROM public.check_and_record_rate_limit('fullchain-smoke-rl', 'forgot_password', 2, 300, 300);
+  IF NOT v_rl.allowed OR v_rl.attempt_count <> 1 THEN
+    RAISE EXCEPTION '5-arg check_and_record_rate_limit failed on attempt 1';
+  END IF;
+  IF (SELECT scope FROM public.login_rate_limits WHERE bucket_key = 'fullchain-smoke-rl') <> 'forgot_password'
+     OR (SELECT expires_at > now() FROM public.login_rate_limits WHERE bucket_key = 'fullchain-smoke-rl') IS DISTINCT FROM true THEN
+    RAISE EXCEPTION 'login_rate_limits row missing expected scope or future expires_at';
+  END IF;
+
+  BEGIN
+    INSERT INTO public.login_rate_limits (bucket_key, scope, expires_at)
+    VALUES ('bad-scope-test', 'invalid_scope', now() + interval '1 minute');
+  EXCEPTION WHEN check_violation THEN
+    v_constraint_rejected := true;
+  END;
+  IF NOT v_constraint_rejected THEN
+    RAISE EXCEPTION 'login_rate_limits CHECK constraint failed to reject invalid scope';
+  END IF;
+
+  PERFORM public.reset_rate_limit_bucket('fullchain-smoke-rl');
+  RESET ROLE;
 END $$;
 
 SELECT 'FULL_CHAIN_SMOKE_PASS' AS result,

@@ -123,14 +123,30 @@ BEGIN
     RAISE EXCEPTION 'FAIL FC-4b: Canonical seed payload unexpectedly small (accounts=%, students=%)', v_accounts_len, v_students_len;
   END IF;
 
-  -- 5. Verify login_rate_limits schema alignment (scope + expires_at + both 20261226040000 indexes)
+  -- 5. Verify login_rate_limits complete column, type, nullability, default, constraint & index contract
   SELECT count(*) INTO v_cnt
   FROM information_schema.columns
   WHERE table_schema = 'public'
     AND table_name = 'login_rate_limits'
-    AND column_name IN ('bucket_key', 'scope', 'attempt_count', 'window_started_at', 'blocked_until', 'expires_at', 'updated_at');
+    AND (
+      (column_name = 'bucket_key' AND data_type = 'text' AND is_nullable = 'NO')
+      OR (column_name = 'scope' AND data_type = 'text' AND is_nullable = 'NO' AND column_default LIKE '''login''%')
+      OR (column_name = 'attempt_count' AND data_type = 'integer' AND is_nullable = 'NO' AND column_default = '0')
+      OR (column_name = 'window_started_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default = 'now()')
+      OR (column_name = 'blocked_until' AND data_type = 'timestamp with time zone' AND is_nullable = 'YES')
+      OR (column_name = 'expires_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default IS NOT NULL)
+      OR (column_name = 'updated_at' AND data_type = 'timestamp with time zone' AND is_nullable = 'NO' AND column_default = 'now()')
+    );
   IF v_cnt <> 7 THEN
-    RAISE EXCEPTION 'FAIL FC-5a: public.login_rate_limits missing expected columns (found % of 7)', v_cnt;
+    RAISE EXCEPTION 'FAIL FC-5a: public.login_rate_limits missing expected column contract (found % of 7)', v_cnt;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint WHERE conrelid = 'public.login_rate_limits'::regclass AND contype = 'p'
+  ) OR (
+    SELECT count(*) FROM pg_constraint WHERE conrelid = 'public.login_rate_limits'::regclass AND contype = 'c'
+  ) < 2 THEN
+    RAISE EXCEPTION 'FAIL FC-5c: public.login_rate_limits missing primary key or CHECK constraints';
   END IF;
 
   IF to_regclass('public.login_rate_limits_expires_idx') IS NULL
