@@ -21,6 +21,7 @@ import { GET as phoenixGet, POST as phoenixPost } from "@/app/api/phoenix/route"
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as verifyEmailPost } from "@/app/api/auth/verify-email/route";
 import { GET as candidatesGet } from "@/app/api/candidates/route";
 import { POST as evaluatePost } from "@/app/api/evaluate/route";
 import { GET as eventsGet } from "@/app/api/events/route";
@@ -690,40 +691,56 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
         },
       })
     );
-    expect(stuRes.status).toBe(200);
+    expect(stuRes.status).toBe(201);
     const stuJson = (await stuRes.json()) as {
       ok: boolean;
-      db: {
-        students: Array<{
-          overallProgress: number;
-          completedProjectsCount: number;
-          streakDays: number;
-          skills: unknown[];
-          interests: unknown[];
-          badges: unknown[];
-          timeline: unknown[];
-          bio: string;
-        }>;
-        teachers: unknown[];
-        counsellors: unknown[];
-        studentProjects: unknown[];
-        notifications: unknown[];
-      };
+      verificationRequired: boolean;
+      developmentVerificationUrl?: string;
     };
     expect(stuJson.ok).toBe(true);
-    expect(stuJson.db.students).toHaveLength(1);
-    expect(stuJson.db.students[0].overallProgress).toBe(0);
-    expect(stuJson.db.students[0].completedProjectsCount).toBe(0);
-    expect(stuJson.db.students[0].streakDays).toBe(0);
-    expect(stuJson.db.students[0].skills).toEqual([]);
-    expect(stuJson.db.students[0].interests).toEqual([]);
-    expect(stuJson.db.students[0].badges).toEqual([]);
-    expect(stuJson.db.students[0].timeline).toEqual([]);
-    expect(stuJson.db.students[0].bio).toBe("");
-    expect(stuJson.db.teachers).toEqual([]);
-    expect(stuJson.db.counsellors).toEqual([]);
-    expect(stuJson.db.studentProjects).toEqual([]);
-    expect(stuJson.db.notifications).toEqual([]);
+    expect(stuJson.verificationRequired).toBe(true);
+    expect(stuJson.developmentVerificationUrl).toContain("/verify-email?token=");
+    const registeredDb = await readServerDb();
+    expect(registeredDb.students).toHaveLength(1);
+    expect(registeredDb.students[0].overallProgress).toBe(0);
+    expect(registeredDb.students[0].completedProjectsCount).toBe(0);
+    expect(registeredDb.students[0].streakDays).toBe(0);
+    expect(registeredDb.students[0].skills).toEqual([]);
+    expect(registeredDb.students[0].interests).toEqual([]);
+    expect(registeredDb.students[0].badges).toEqual([]);
+    expect(registeredDb.students[0].timeline).toEqual([]);
+    expect(registeredDb.students[0].bio).toBe("");
+    expect(registeredDb.teachers).toEqual([]);
+    expect(registeredDb.counsellors).toEqual([]);
+    expect(registeredDb.studentProjects).toEqual([]);
+    expect(registeredDb.notifications).toEqual([]);
+    const pendingAccount = registeredDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
+    expect(pendingAccount?.isActive).toBe(false);
+    expect(pendingAccount?.emailVerified).toBe(false);
+
+    const token = new URL(stuJson.developmentVerificationUrl!).searchParams.get("token");
+    expect(token).toBeTruthy();
+    const verifyRes = await verifyEmailPost(
+      makeRequest("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token },
+      })
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = await verifyRes.json() as { ok: boolean };
+    expect(verifyJson.ok).toBe(true);
+    const verifiedDb = await readServerDb();
+    const verifiedAccount = verifiedDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
+    expect(verifiedAccount?.isActive).toBe(true);
+    expect(verifiedAccount?.emailVerified).toBe(true);
+
+    const replayRes = await verifyEmailPost(
+      makeRequest("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token },
+      })
+    );
+    expect(replayRes.status).toBe(400);
 
     const admRes = await registerPost(
       makeRequest("http://localhost/api/auth/register", {
