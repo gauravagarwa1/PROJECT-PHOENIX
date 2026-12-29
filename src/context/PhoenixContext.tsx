@@ -64,7 +64,7 @@ interface PhoenixContextValue {
   loginWithCredentials: (
     email: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole; verificationRequired?: boolean }>;
   registerAccount: (
     payload: RegisterPayload
   ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
@@ -388,7 +388,11 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
           error?: string;
           session?: DemoSession;
           db?: PhoenixDatabase;
+          verificationRequired?: boolean;
         };
+        if (res.ok && data.ok && data.verificationRequired) {
+          return { ok: true, verificationRequired: true };
+        }
         if (!res.ok || !data.ok || !data.session) {
           return { ok: false, error: data.error ?? "Could not create account." };
         }
