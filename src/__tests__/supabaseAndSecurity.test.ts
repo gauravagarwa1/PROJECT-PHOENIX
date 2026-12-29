@@ -118,14 +118,15 @@ describe("Phase 1 Supabase Integration — Configuration & Failure Safety", () =
 
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(503);
-    const healthJson = (await healthRes.json()) as {
-      status: string;
-      supabaseConfigured: boolean;
-      supabaseConnected: boolean;
-    };
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
     expect(healthJson.status).toBe("degraded");
-    expect(healthJson.supabaseConfigured).toBe(true);
-    expect(healthJson.supabaseConnected).toBe(false);
+    expect(healthJson.timestamp).toBeTypeOf("string");
+    expect(healthJson).not.toHaveProperty("supabaseConfigured");
+    expect(healthJson).not.toHaveProperty("supabaseConnected");
+    expect(healthJson).not.toHaveProperty("supabaseError");
+    expect(healthJson).not.toHaveProperty("persistenceBackend");
+    expect(healthJson).not.toHaveProperty("aiProvider");
+    expect(healthJson).not.toHaveProperty("seededStudents");
   });
 
   it("persists state and reports healthy status when Supabase PostgREST responds 200 OK", async () => {
