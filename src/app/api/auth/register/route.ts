@@ -10,6 +10,7 @@ import {
 } from "@/lib/auth";
 import { appendAuditLog, scopeDatabaseForActor } from "@/lib/authorization";
 import { hashGuardianInviteCode } from "@/lib/guardianInvite";
+import { generateEmailVerificationToken, sendEmailVerificationEmail, EMAIL_VERIFICATION_TTL_MS } from "@/lib/emailVerification";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
@@ -163,6 +164,14 @@ export async function POST(req: NextRequest) {
           );
         }
       }
+    }
+
+    const emailProviderConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    if (process.env.NODE_ENV === "production" && !emailProviderConfigured) {
+      return NextResponse.json(
+        { ok: false, error: "Email verification is not configured. Please try again later." },
+        { status: 503 }
+      );
     }
 
     const now = new Date().toISOString();
@@ -345,12 +354,24 @@ export async function POST(req: NextRequest) {
       }
     }
 
+    const { rawToken: verificationToken, tokenHash: verificationTokenHash } =
+      generateEmailVerificationToken();
+    const verificationRecord = {
+      id: `emv-${Date.now()}-${crypto.randomBytes(4).toString("hex")}`,
+      accountId,
+      email: emailNorm,
+      tokenHash: verificationTokenHash,
+      expiresAt: new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS).toISOString(),
+      createdAt: now,
+    };
+
     const newAccount: DemoAccount = {
       id: accountId,
       email: emailNorm,
       passwordHash: hashPassword(input.password),
       isDemo: false,
-      isActive: true,
+      isActive: false,
+      emailVerified: false,
       role: input.role as UserRole,
       name: input.name.trim(),
       title,
@@ -362,6 +383,10 @@ export async function POST(req: NextRequest) {
     };
 
     nextDb.accounts = [newAccount, ...db.accounts];
+    nextDb.emailVerifications = [
+      verificationRecord,
+      ...(db.emailVerifications ?? []).filter((entry) => entry.accountId !== accountId),
+    ].slice(0, 500);
 
     const auditedDb = appendAuditLog(nextDb, {
       actorUserId: accountId,
@@ -377,40 +402,25 @@ export async function POST(req: NextRequest) {
       strictAudit: true,
     });
 
-    const sessionBase = {
-      accountId: newAccount.id,
-      role: newAccount.role,
-      email: newAccount.email,
-      name: newAccount.name,
-      linkedProfileId: newAccount.linkedProfileId,
-      isDemo: false,
-      gen: 0,
-    };
+    const verificationUrl = `${(process.env.NEXT_PUBLIC_APP_URL?.trim() || req.nextUrl.origin).replace(/\\/+$/, "")}/verify-email?token=${verificationToken}`;
+    if (emailProviderConfigured) {
+      const delivery = await sendEmailVerificationEmail(emailNorm, newAccount.name, verificationUrl);
+      if (!delivery.sent) {
+        return NextResponse.json(
+          { ok: false, error: "Your account was created but the verification email could not be sent. Please request a new verification email." },
+          { status: 502 }
+        );
+      }
+    }
 
-    const token = signSessionToken(sessionBase);
-    const actorPayload = {
-      ...sessionBase,
-      jti: "reg",
-      iat: Math.floor(Date.now() / 1000),
-      exp: Math.floor(Date.now() / 1000) + 604800,
-    };
-
-    const res = NextResponse.json({
+    return NextResponse.json({
       ok: true,
-      session: { ...sessionBase, loggedInAt: now },
-      db: scopeDatabaseForActor(saved, actorPayload),
-    });
-    const isHttps =
-      req.nextUrl.protocol === "https:" ||
-      req.headers.get("x-forwarded-proto") === "https";
-    res.cookies.set(SESSION_COOKIE_NAME, token, {
-      httpOnly: true,
-      sameSite: "lax",
-      secure: isHttps,
-      path: "/",
-      maxAge: 60 * 60 * 24 * 7,
-    });
-    return res;
+      verificationRequired: true,
+      message: "Account created. Check your email to verify your address before signing in.",
+      ...(!emailProviderConfigured && process.env.NODE_ENV !== "production"
+        ? { developmentVerificationUrl: verificationUrl }
+        : {}),
+    }, { status: 201 });
   } catch (err) {
     if (err instanceof RevisionConflictError) {
       return NextResponse.json(
