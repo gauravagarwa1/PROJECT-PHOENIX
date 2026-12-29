@@ -213,6 +213,12 @@ export async function POST(req: NextRequest) {
           ));
 
     if (!account || account.isActive === false || !valid) {
+      if (account && account.emailVerified === false) {
+        return NextResponse.json(
+          { ok: false, error: "Please verify your email address before signing in. Check your inbox for the verification link." },
+          { status: 403 }
+        );
+      }
       if (account && account.isActive === false) {
         return NextResponse.json(
           { ok: false, error: "This account has been deactivated." },
