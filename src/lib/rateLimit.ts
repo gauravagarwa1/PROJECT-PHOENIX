@@ -15,6 +15,7 @@ export type RateLimitScope =
   | "reset_password"
   | "guardian_invite"
   | "verification"
+  | "email_verification"
   | "api";
 
 interface RateLimitBucket {
