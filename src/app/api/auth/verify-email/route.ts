@@ -50,7 +50,7 @@ export async function POST(req: NextRequest) {
       }
       const accounts = db.accounts.map((entry) =>
         entry.id === account.id
-          ? { ...entry, emailVerified: true, isActive: true }
+          ? { ...entry, emailVerified: true }
           : entry
       );
       const emailVerifications = (db.emailVerifications ?? []).map((entry) =>
