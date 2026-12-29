@@ -67,7 +67,7 @@ interface PhoenixContextValue {
   ) => Promise<{ ok: boolean; error?: string; role?: UserRole; verificationRequired?: boolean; verificationUrl?: string }>;
   registerAccount: (
     payload: RegisterPayload
-  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole; verificationRequired?: boolean; verificationUrl?: string }>;
   quickLoginRole: (role: UserRole) => Promise<DemoSession | null>;
   logout: () => Promise<void>;
   refreshFromServer: () => Promise<void>;
