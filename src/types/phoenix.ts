@@ -50,6 +50,7 @@ export interface DemoAccount {
   passwordHash?: string; // scrypt salted hash (`salt:hash`)
   isDemo?: boolean;
   isActive?: boolean;
+  emailVerified?: boolean;
   role: UserRole;
   name: string;
   title: string;
