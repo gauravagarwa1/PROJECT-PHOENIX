@@ -718,6 +718,16 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(pendingAccount?.isActive).toBe(false);
     expect(pendingAccount?.emailVerified).toBe(false);
 
+    const pendingLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "Password123" },
+      })
+    );
+    expect(pendingLogin.status).toBe(403);
+    const pendingLoginJson = await pendingLogin.json() as { error: string };
+    expect(pendingLoginJson.error).toContain("verify your email");
+
     const token = new URL(stuJson.developmentVerificationUrl!).searchParams.get("token");
     expect(token).toBeTruthy();
     const verifyRes = await verifyEmailPost(
