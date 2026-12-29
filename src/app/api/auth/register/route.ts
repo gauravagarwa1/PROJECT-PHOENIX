@@ -368,7 +368,7 @@ export async function POST(req: NextRequest) {
       email: emailNorm,
       passwordHash: hashPassword(input.password),
       isDemo: false,
-      isActive: false,
+      isActive: true,
       emailVerified: false,
       role: input.role as UserRole,
       name: input.name.trim(),
