@@ -203,14 +203,12 @@ describe("Phase 1 Supabase Integration — Configuration & Failure Safety", () =
 
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(200);
-    const healthJson = (await healthRes.json()) as {
-      status: string;
-      persistenceBackend: string;
-      supabaseConnected: boolean;
-    };
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
     expect(healthJson.status).toBe("ok");
-    expect(healthJson.persistenceBackend).toBe("supabase-postgres");
-    expect(healthJson.supabaseConnected).toBe(true);
+    expect(healthJson.timestamp).toBeTypeOf("string");
+    expect(healthJson).not.toHaveProperty("persistenceBackend");
+    expect(healthJson).not.toHaveProperty("supabaseConnected");
+    expect(healthJson).not.toHaveProperty("supabaseError");
 
     const loaded = await readServerDb();
     expect(loaded.revision).toBe(3);
@@ -739,22 +737,27 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
         },
       })
     );
-    expect(admRes.status).toBe(200);
-    const admJson = (await admRes.json()) as {
-      ok: boolean;
-      db: {
-        students: unknown[];
-        teachers: unknown[];
-        jobs: unknown[];
-        applications: unknown[];
-        notifications: unknown[];
-      };
-    };
-    expect(admJson.ok).toBe(true);
-    expect(admJson.db.students).toEqual([]);
-    expect(admJson.db.teachers).toEqual([]);
-    expect(admJson.db.jobs).toEqual([]);
-    expect(admJson.db.applications).toEqual([]);
-    expect(admJson.db.notifications).toEqual([]);
+    expect(admRes.status).toBe(403);
+    const admJson = (await admRes.json()) as { ok: boolean; code?: string };
+    expect(admJson.ok).toBe(false);
+    expect(admJson.code).toBe("ROLE_INVITATION_REQUIRED");
+
+    for (const role of ["teacher", "counsellor", "recruiter"] as const) {
+      const roleRes = await registerPost(
+        makeRequest("http://localhost/api/auth/register", {
+          method: "POST",
+          body: {
+            name: "Unapproved Professional",
+            email: `${role}@brandnew.edu`,
+            password: "Password123",
+            role,
+            institution: "Brand New Institute",
+          },
+        })
+      );
+      expect(roleRes.status).toBe(403);
+      const roleJson = (await roleRes.json()) as { code?: string };
+      expect(roleJson.code).toBe("ROLE_INVITATION_REQUIRED");
+    }
   });
 });
