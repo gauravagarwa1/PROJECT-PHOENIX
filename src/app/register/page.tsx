@@ -71,6 +71,7 @@ export default function RegisterPage() {
   const { registerAccount } = usePhoenix();
   const [hydrated, setHydrated] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setHydrated(true);
@@ -103,11 +104,20 @@ export default function RegisterPage() {
 
   const onSubmit = async (vals: RegisterFormValues) => {
     setServerError(null);
+    setVerificationNotice(null);
     const { confirmPassword, ...payload } = vals;
     void confirmPassword;
     const res = await registerAccount(payload);
-    if (!res.ok || !res.role) {
+    if (!res.ok) {
       setServerError(res.error ?? "Unable to create account.");
+      return;
+    }
+    if (res.verificationRequired) {
+      setVerificationNotice("Account created. Please verify your email using the link sent to your inbox before signing in.");
+      return;
+    }
+    if (!res.role) {
+      setServerError("Account created, but sign-in is not available yet. Please verify your email.");
       return;
     }
     window.location.assign(`/${res.role}`);
@@ -440,6 +450,11 @@ export default function RegisterPage() {
             {serverError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
                 {serverError}
+              </div>
+            )}
+            {verificationNotice && (
+              <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
+                {verificationNotice} After verification, return to <Link href="/login" className="underline">Sign In</Link>.
               </div>
             )}
 
