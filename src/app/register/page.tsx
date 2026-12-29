@@ -72,6 +72,7 @@ export default function RegisterPage() {
   const [hydrated, setHydrated] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
   const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState<string | null>(null);
 
   useEffect(() => {
     setHydrated(true);
@@ -105,6 +106,7 @@ export default function RegisterPage() {
   const onSubmit = async (vals: RegisterFormValues) => {
     setServerError(null);
     setVerificationNotice(null);
+    setDevelopmentVerificationUrl(null);
     const { confirmPassword, ...payload } = vals;
     void confirmPassword;
     const res = await registerAccount(payload);
@@ -114,6 +116,7 @@ export default function RegisterPage() {
     }
     if (res.verificationRequired) {
       setVerificationNotice("Account created. Please verify your email using the link sent to your inbox before signing in.");
+      setDevelopmentVerificationUrl(res.verificationUrl ?? null);
       return;
     }
     if (!res.role) {
@@ -455,6 +458,11 @@ export default function RegisterPage() {
             {verificationNotice && (
               <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
                 {verificationNotice} After verification, return to <Link href="/login" className="underline">Sign In</Link>.
+                {developmentVerificationUrl && (
+                  <span className="mt-2 block">
+                    Development-only link: <a href={developmentVerificationUrl} className="underline break-all">Verify email</a>
+                  </span>
+                )}
               </div>
             )}
 
