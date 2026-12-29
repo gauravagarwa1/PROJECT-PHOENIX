@@ -64,10 +64,10 @@ interface PhoenixContextValue {
   loginWithCredentials: (
     email: string,
     password: string
-  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole; verificationRequired?: boolean; verificationUrl?: string }>;
   registerAccount: (
     payload: RegisterPayload
-  ) => Promise<{ ok: boolean; error?: string; role?: UserRole }>;
+  ) => Promise<{ ok: boolean; error?: string; role?: UserRole; verificationRequired?: boolean; verificationUrl?: string }>;
   quickLoginRole: (role: UserRole) => Promise<DemoSession | null>;
   logout: () => Promise<void>;
   refreshFromServer: () => Promise<void>;
@@ -388,7 +388,12 @@ export function PhoenixProvider({ children }: { children: React.ReactNode }) {
           error?: string;
           session?: DemoSession;
           db?: PhoenixDatabase;
+          verificationRequired?: boolean;
+          developmentVerificationUrl?: string;
         };
+        if (res.ok && data.ok && data.verificationRequired) {
+          return { ok: true, verificationRequired: true, verificationUrl: data.developmentVerificationUrl };
+        }
         if (!res.ok || !data.ok || !data.session) {
           return { ok: false, error: data.error ?? "Could not create account." };
         }

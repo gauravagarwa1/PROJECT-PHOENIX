@@ -9,6 +9,7 @@ import {
 import {
   checkAndRecordDistributedRateLimit,
   extractClientIp,
+  RateLimitUnavailableError,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
@@ -187,6 +188,9 @@ export async function POST(req: NextRequest) {
         "Password reset request recorded. Automated email delivery (RESEND_API_KEY) is not configured yet; ask your Institution Administrator to enable email dispatch.",
     });
   } catch (err) {
+    if (err instanceof RateLimitUnavailableError) {
+      return NextResponse.json({ ok: false, error: "Password reset protection is temporarily unavailable. Please try again shortly." }, { status: 503 });
+    }
     if (err instanceof RevisionConflictError) {
       return NextResponse.json(
         {

@@ -21,6 +21,7 @@ import { GET as phoenixGet, POST as phoenixPost } from "@/app/api/phoenix/route"
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as verifyEmailPost } from "@/app/api/auth/verify-email/route";
 import { GET as candidatesGet } from "@/app/api/candidates/route";
 import { POST as evaluatePost } from "@/app/api/evaluate/route";
 import { GET as eventsGet } from "@/app/api/events/route";
@@ -118,14 +119,15 @@ describe("Phase 1 Supabase Integration — Configuration & Failure Safety", () =
 
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(503);
-    const healthJson = (await healthRes.json()) as {
-      status: string;
-      supabaseConfigured: boolean;
-      supabaseConnected: boolean;
-    };
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
     expect(healthJson.status).toBe("degraded");
-    expect(healthJson.supabaseConfigured).toBe(true);
-    expect(healthJson.supabaseConnected).toBe(false);
+    expect(healthJson.timestamp).toBeTypeOf("string");
+    expect(healthJson).not.toHaveProperty("supabaseConfigured");
+    expect(healthJson).not.toHaveProperty("supabaseConnected");
+    expect(healthJson).not.toHaveProperty("supabaseError");
+    expect(healthJson).not.toHaveProperty("persistenceBackend");
+    expect(healthJson).not.toHaveProperty("aiProvider");
+    expect(healthJson).not.toHaveProperty("seededStudents");
   });
 
   it("persists state and reports healthy status when Supabase PostgREST responds 200 OK", async () => {
@@ -202,14 +204,12 @@ describe("Phase 1 Supabase Integration — Configuration & Failure Safety", () =
 
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(200);
-    const healthJson = (await healthRes.json()) as {
-      status: string;
-      persistenceBackend: string;
-      supabaseConnected: boolean;
-    };
+    const healthJson = (await healthRes.json()) as Record<string, unknown>;
     expect(healthJson.status).toBe("ok");
-    expect(healthJson.persistenceBackend).toBe("supabase-postgres");
-    expect(healthJson.supabaseConnected).toBe(true);
+    expect(healthJson.timestamp).toBeTypeOf("string");
+    expect(healthJson).not.toHaveProperty("persistenceBackend");
+    expect(healthJson).not.toHaveProperty("supabaseConnected");
+    expect(healthJson).not.toHaveProperty("supabaseError");
 
     const loaded = await readServerDb();
     expect(loaded.revision).toBe(3);
@@ -675,6 +675,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     delete process.env.SUPABASE_SECRET_KEY;
     process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE = "true";
     await resetServerDb();
+    const baselineDb = await readServerDb();
 
     const stuRes = await registerPost(
       makeRequest("http://localhost/api/auth/register", {
@@ -691,40 +692,106 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
         },
       })
     );
-    expect(stuRes.status).toBe(200);
+    expect(stuRes.status).toBe(201);
     const stuJson = (await stuRes.json()) as {
       ok: boolean;
+      verificationRequired: boolean;
+      developmentVerificationUrl?: string;
+    };
+    expect(stuJson.ok).toBe(true);
+    expect(stuJson.verificationRequired).toBe(true);
+    expect(stuJson.developmentVerificationUrl).toContain("/verify-email?token=");
+    const registeredDb = await readServerDb();
+    expect(registeredDb.students).toHaveLength(baselineDb.students.length + 1);
+    const newStudent = registeredDb.students.find(
+      (student) => student.email === "cleanslate.student@academy.edu"
+    );
+    expect(newStudent).toBeDefined();
+    expect(newStudent?.overallProgress).toBe(0);
+    expect(newStudent?.completedProjectsCount).toBe(0);
+    expect(newStudent?.streakDays).toBe(0);
+    expect(newStudent?.skills).toEqual([]);
+    expect(newStudent?.interests).toEqual([]);
+    expect(newStudent?.badges).toEqual([]);
+    expect(newStudent?.timeline).toEqual([]);
+    expect(newStudent?.bio).toBe("");
+    // Registration must preserve baseline seeded records without polluting or duplicating them
+    expect(registeredDb.teachers).toEqual(baselineDb.teachers);
+    expect(registeredDb.counsellors).toEqual(baselineDb.counsellors);
+    expect(registeredDb.studentProjects).toEqual(baselineDb.studentProjects);
+    expect(registeredDb.notifications).toEqual(baselineDb.notifications);
+    const pendingAccount = registeredDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
+    expect(pendingAccount?.isActive).toBe(true);
+    expect(pendingAccount?.emailVerified).toBe(false);
+
+    // Wrong password against an unverified account must return 401 (never leak unverified state without password)
+    const wrongPassPendingLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "WrongPassword9" },
+      })
+    );
+    expect(wrongPassPendingLogin.status).toBe(401);
+
+    const pendingLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "Password123" },
+      })
+    );
+    expect(pendingLogin.status).toBe(403);
+    expect(pendingLogin.headers.get("set-cookie")).toBeNull();
+    const pendingLoginJson = await pendingLogin.json() as { error: string };
+    expect(pendingLoginJson.error).toContain("verify your email");
+
+    const token = new URL(stuJson.developmentVerificationUrl!).searchParams.get("token");
+    expect(token).toBeTruthy();
+    const verifyRes = await verifyEmailPost(
+      makeRequest("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token },
+      })
+    );
+    expect(verifyRes.status).toBe(200);
+    const verifyJson = await verifyRes.json() as { ok: boolean };
+    expect(verifyJson.ok).toBe(true);
+    const verifiedDb = await readServerDb();
+    const verifiedAccount = verifiedDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
+    expect(verifiedAccount?.isActive).toBe(true);
+    expect(verifiedAccount?.emailVerified).toBe(true);
+
+    // Once verified, student login succeeds and receives a clean zero-data scoped database
+    const verifiedLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "Password123" },
+      })
+    );
+    expect(verifiedLogin.status).toBe(200);
+    const verifiedLoginJson = (await verifiedLogin.json()) as {
+      ok: boolean;
       db: {
-        students: Array<{
-          overallProgress: number;
-          completedProjectsCount: number;
-          streakDays: number;
-          skills: unknown[];
-          interests: unknown[];
-          badges: unknown[];
-          timeline: unknown[];
-          bio: string;
-        }>;
+        students: Array<{ id: string; overallProgress: number }>;
         teachers: unknown[];
         counsellors: unknown[];
         studentProjects: unknown[];
         notifications: unknown[];
       };
     };
-    expect(stuJson.ok).toBe(true);
-    expect(stuJson.db.students).toHaveLength(1);
-    expect(stuJson.db.students[0].overallProgress).toBe(0);
-    expect(stuJson.db.students[0].completedProjectsCount).toBe(0);
-    expect(stuJson.db.students[0].streakDays).toBe(0);
-    expect(stuJson.db.students[0].skills).toEqual([]);
-    expect(stuJson.db.students[0].interests).toEqual([]);
-    expect(stuJson.db.students[0].badges).toEqual([]);
-    expect(stuJson.db.students[0].timeline).toEqual([]);
-    expect(stuJson.db.students[0].bio).toBe("");
-    expect(stuJson.db.teachers).toEqual([]);
-    expect(stuJson.db.counsellors).toEqual([]);
-    expect(stuJson.db.studentProjects).toEqual([]);
-    expect(stuJson.db.notifications).toEqual([]);
+    expect(verifiedLoginJson.db.students.map((s) => s.id)).toEqual([newStudent!.id]);
+    expect(verifiedLoginJson.db.students[0]?.overallProgress).toBe(0);
+    expect(verifiedLoginJson.db.teachers).toEqual([]);
+    expect(verifiedLoginJson.db.counsellors).toEqual([]);
+    expect(verifiedLoginJson.db.studentProjects).toEqual([]);
+    expect(verifiedLoginJson.db.notifications).toEqual([]);
+
+    const replayRes = await verifyEmailPost(
+      makeRequest("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token },
+      })
+    );
+    expect(replayRes.status).toBe(400);
 
     const admRes = await registerPost(
       makeRequest("http://localhost/api/auth/register", {
@@ -738,22 +805,27 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
         },
       })
     );
-    expect(admRes.status).toBe(200);
-    const admJson = (await admRes.json()) as {
-      ok: boolean;
-      db: {
-        students: unknown[];
-        teachers: unknown[];
-        jobs: unknown[];
-        applications: unknown[];
-        notifications: unknown[];
-      };
-    };
-    expect(admJson.ok).toBe(true);
-    expect(admJson.db.students).toEqual([]);
-    expect(admJson.db.teachers).toEqual([]);
-    expect(admJson.db.jobs).toEqual([]);
-    expect(admJson.db.applications).toEqual([]);
-    expect(admJson.db.notifications).toEqual([]);
+    expect(admRes.status).toBe(403);
+    const admJson = (await admRes.json()) as { ok: boolean; code?: string };
+    expect(admJson.ok).toBe(false);
+    expect(admJson.code).toBe("ROLE_INVITATION_REQUIRED");
+
+    for (const role of ["teacher", "counsellor", "recruiter"] as const) {
+      const roleRes = await registerPost(
+        makeRequest("http://localhost/api/auth/register", {
+          method: "POST",
+          body: {
+            name: "Unapproved Professional",
+            email: `${role}@brandnew.edu`,
+            password: "Password123",
+            role,
+            institution: "Brand New Institute",
+          },
+        })
+      );
+      expect(roleRes.status).toBe(403);
+      const roleJson = (await roleRes.json()) as { code?: string };
+      expect(roleJson.code).toBe("ROLE_INVITATION_REQUIRED");
+    }
   });
 });

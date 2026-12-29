@@ -10,6 +10,7 @@ import { issueGuardianInviteForStudent } from "@/lib/guardianInvite";
 import {
   checkAndRecordDistributedRateLimit,
   extractClientIp,
+  RateLimitUnavailableError,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
@@ -33,11 +34,22 @@ export async function POST(req: NextRequest) {
   if (roleErr) return roleErr;
 
   const ip = extractClientIp(req);
-  const rateLimit = await checkAndRecordDistributedRateLimit(
-    "guardian_invite",
-    `actor:${actor.accountId}:ip:${ip}`,
-    { maxAttempts: 10, consume: true }
-  );
+  let rateLimit;
+  try {
+    rateLimit = await checkAndRecordDistributedRateLimit(
+      "guardian_invite",
+      `actor:${actor.accountId}:ip:${ip}`,
+      { maxAttempts: 10, consume: true }
+    );
+  } catch (err) {
+    if (err instanceof RateLimitUnavailableError) {
+      return NextResponse.json(
+        { ok: false, error: "Guardian invitation protection is temporarily unavailable. Please try again shortly." },
+        { status: 503 }
+      );
+    }
+    throw err;
+  }
   if (!rateLimit.allowed) {
     return NextResponse.json(
       {

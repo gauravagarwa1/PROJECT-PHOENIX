@@ -23,6 +23,7 @@ import { POST as evaluatePost } from "@/app/api/evaluate/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { POST as logoutPost } from "@/app/api/auth/logout/route";
 import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as verifyEmailPost } from "@/app/api/auth/verify-email/route";
 import { GET as meGet } from "@/app/api/auth/me/route";
 import { GET as authMetaGet } from "@/app/api/auth/meta/route";
 import { POST as forgotPasswordPost } from "@/app/api/auth/forgot-password/route";
@@ -59,6 +60,178 @@ function extractSessionCookie(setCookieHeader: string | null): string | null {
   if (!setCookieHeader) return null;
   const match = setCookieHeader.match(/phoenix_session=([^;]+)/);
   return match?.[1] ?? null;
+}
+
+async function registerPendingVerifyAndSignIn(
+  payload: Record<string, unknown> & { email: string; password: string }
+): Promise<{ token: string; verificationToken: string }> {
+  const regRes = await registerPost(
+    makeReq("http://localhost/api/auth/register", {
+      method: "POST",
+      body: payload,
+    })
+  );
+  expect(regRes.status).toBe(201);
+  expect(extractSessionCookie(regRes.headers.get("set-cookie"))).toBeNull();
+  const regJson = (await regRes.json()) as {
+    ok: boolean;
+    verificationRequired?: boolean;
+    developmentVerificationUrl?: string;
+  };
+  expect(regJson.ok).toBe(true);
+  expect(regJson.verificationRequired).toBe(true);
+  expect(regJson.developmentVerificationUrl).toContain("/verify-email?token=");
+
+  // Pending unverified account cannot sign in
+  const pendingLogin = await loginPost(
+    makeReq("http://localhost/api/auth/login", {
+      method: "POST",
+      body: { email: payload.email, password: payload.password },
+    })
+  );
+  expect(pendingLogin.status).toBe(403);
+  expect(extractSessionCookie(pendingLogin.headers.get("set-cookie"))).toBeNull();
+
+  const verificationToken = new URL(regJson.developmentVerificationUrl!).searchParams.get("token");
+  expect(verificationToken).toBeTruthy();
+
+  const verifyRes = await verifyEmailPost(
+    makeReq("http://localhost/api/auth/verify-email", {
+      method: "POST",
+      body: { token: verificationToken },
+    })
+  );
+  expect(verifyRes.status).toBe(200);
+
+  const loginRes = await loginPost(
+    makeReq("http://localhost/api/auth/login", {
+      method: "POST",
+      body: { email: payload.email, password: payload.password },
+    })
+  );
+  expect(loginRes.status).toBe(200);
+  const token = extractSessionCookie(loginRes.headers.get("set-cookie"));
+  expect(token).toBeTruthy();
+  return { token: token!, verificationToken: verificationToken! };
+}
+
+async function provisionVerifiedPrivilegedUser(params: {
+  idSuffix: string;
+  role: "admin" | "teacher" | "counsellor" | "recruiter";
+  name: string;
+  email: string;
+  password: string;
+  institution: string;
+  companyName?: string;
+}): Promise<{ token: string; accountId: string; linkedProfileId: string }> {
+  // Confirm public self-registration for privileged role is always rejected (403 ROLE_INVITATION_REQUIRED)
+  const blockedPublicSignup = await registerPost(
+    makeReq("http://localhost/api/auth/register", {
+      method: "POST",
+      body: {
+        name: params.name,
+        email: params.email,
+        password: params.password,
+        role: params.role,
+        institution: params.institution,
+        ...(params.companyName ? { companyName: params.companyName } : {}),
+      },
+    })
+  );
+  expect(blockedPublicSignup.status).toBe(403);
+  const blockedJson = (await blockedPublicSignup.json()) as { code?: string };
+  expect(blockedJson.code).toBe("ROLE_INVITATION_REQUIRED");
+
+  const db = await readServerDb();
+  const accountId = `acc-${params.idSuffix}`;
+  const linkedProfileId = `${params.role.slice(0, 3)}-${params.idSuffix}`;
+  const institution = params.companyName?.trim() || params.institution;
+  const title =
+    params.role === "recruiter"
+      ? `Talent Lead · ${institution}`
+      : params.role === "teacher"
+        ? `Faculty Mentor · ${institution}`
+        : params.role === "counsellor"
+          ? "Career & Academic Counsellor"
+          : `Institution Administrator · ${institution}`;
+
+  const nextDb: PhoenixDatabase = {
+    ...db,
+    accounts: [
+      {
+        id: accountId,
+        email: params.email.toLowerCase(),
+        passwordHash: hashPassword(params.password),
+        isDemo: false,
+        isActive: true,
+        emailVerified: true,
+        role: params.role,
+        name: params.name,
+        title,
+        avatarInitials: params.name.slice(0, 2).toUpperCase(),
+        linkedProfileId,
+        institution,
+        createdAt: new Date().toISOString(),
+        sessionGeneration: 0,
+      },
+      ...db.accounts,
+    ],
+  };
+
+  if (params.role === "teacher") {
+    nextDb.teachers = [
+      {
+        id: linkedProfileId,
+        name: params.name,
+        email: params.email.toLowerCase(),
+        department: "Interdisciplinary Projects",
+        classesHandled: [],
+        institution,
+        bio: "",
+      },
+      ...db.teachers,
+    ];
+  } else if (params.role === "counsellor") {
+    nextDb.counsellors = [
+      {
+        id: linkedProfileId,
+        name: params.name,
+        email: params.email.toLowerCase(),
+        specialization: "Evidence-Based Stream & Career Guidance",
+        institution,
+      },
+      ...db.counsellors,
+    ];
+  } else if (params.role === "recruiter") {
+    const compName = params.companyName?.trim() || institution;
+    if (!db.companies.some((c) => c.name.toLowerCase() === compName.toLowerCase())) {
+      nextDb.companies = [
+        {
+          id: `comp-${params.idSuffix}`,
+          name: compName,
+          industry: "Technology & Services",
+          location: "India",
+          tagline: "Hiring verified graduates on Project Phoenix.",
+          description: `${compName} discovers consenting graduation candidates.`,
+          verifiedPartner: true,
+        },
+        ...db.companies,
+      ];
+    }
+  }
+
+  await writeServerDb(nextDb);
+
+  const loginRes = await loginPost(
+    makeReq("http://localhost/api/auth/login", {
+      method: "POST",
+      body: { email: params.email, password: params.password },
+    })
+  );
+  expect(loginRes.status).toBe(200);
+  const token = extractSessionCookie(loginRes.headers.get("set-cookie"));
+  expect(token).toBeTruthy();
+  return { token: token!, accountId, linkedProfileId };
 }
 
 describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () => {
@@ -184,41 +357,27 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
 
   // ── SEC-02: Guardian Invitation Verification & Parent Isolation ───────────────────────────────
   it("SEC-02: enforces guardian invite verification, single-use expiry, cross-institution checks & parent scoping", async () => {
-    // Register Student A at Northridge High (empty/new account + real institution)
-    const stuRegRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Riya Nair",
-          email: "riya@northridge.edu",
-          password: "Password123",
-          role: "student",
-          institution: "Northridge High",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 10",
-          age: 15,
-        },
-      })
-    );
-    expect(stuRegRes.status).toBe(200);
-    const stuToken = extractSessionCookie(stuRegRes.headers.get("set-cookie"))!;
-    expect(stuToken).toBeTruthy();
+    // Register Student A at Northridge High (pending verification -> verify -> authenticated login)
+    const { token: stuToken } = await registerPendingVerifyAndSignIn({
+      name: "Riya Nair",
+      email: "riya@northridge.edu",
+      password: "Password123",
+      role: "student",
+      institution: "Northridge High",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
 
-    // External admin from Phoenix International School cannot generate invite for Northridge student
-    const phoenixAdminRegRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "External Phoenix Admin",
-          email: "extadmin@phoenixschool.org",
-          password: "Password123",
-          role: "admin",
-          institution: "Phoenix International School",
-        },
-      })
-    );
-    expect(phoenixAdminRegRes.status).toBe(200);
-    const phoenixAdminToken = extractSessionCookie(phoenixAdminRegRes.headers.get("set-cookie"))!;
+    // Public admin self-registration is blocked; provision an authorized external Phoenix admin fixture
+    const { token: phoenixAdminToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "ext-phx-adm",
+      role: "admin",
+      name: "External Phoenix Admin",
+      email: "extadmin@phoenixschool.org",
+      password: "Password123",
+      institution: "Phoenix International School",
+    });
     const dbAfterStu = await readServerDb();
     const riyaStudent = dbAfterStu.students.find((s) => s.email === "riya@northridge.edu")!;
     const crossAdminInviteRes = await guardianInvitePost(
@@ -284,23 +443,16 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     );
     expect(wrongCodeRes.status).toBe(403);
 
-    // Valid invite code succeeds and links child + inherits institution
-    const validParentRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Suresh Nair",
-          email: "suresh@family.org",
-          password: "Password123",
-          role: "parent",
-          childEmail: "riya@northridge.edu",
-          guardianInviteCode: inviteJson.inviteCode,
-          relation: "Father",
-        },
-      })
-    );
-    expect(validParentRes.status).toBe(200);
-    const parentToken = extractSessionCookie(validParentRes.headers.get("set-cookie"))!;
+    // Valid invite code succeeds with pending email verification, then verify & login
+    const { token: parentToken } = await registerPendingVerifyAndSignIn({
+      name: "Suresh Nair",
+      email: "suresh@family.org",
+      password: "Password123",
+      role: "parent",
+      childEmail: "riya@northridge.edu",
+      guardianInviteCode: inviteJson.inviteCode,
+      relation: "Father",
+    });
 
     // Reusing the same invite code fails (403)
     const reuseRes = await registerPost(
@@ -331,74 +483,56 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     ).toBe("Northridge High");
   });
 
-  // ── SEC-03: Cross-Tenant Admin Boundaries & Production Admin Invite Gate ────────────────────
-  it("SEC-03: isolates institution admins across tenants & enforces adminInviteCode in production", async () => {
-    // Production requires configured matching PHOENIX_ADMIN_INVITE_CODE
+  // ── SEC-03: Public Admin Registration Rejection & Cross-Tenant Admin Boundaries ─────────────
+  it("SEC-03: rejects public admin signup even with invite codes & isolates authorized institution admins across tenants", async () => {
+    // Public admin self-registration must ALWAYS be rejected even in production with PHOENIX_ADMIN_INVITE_CODE set
     (process.env as Record<string, string | undefined>).NODE_ENV = "production";
     process.env.PHOENIX_ADMIN_INVITE_CODE = "INST-ADMIN-SECRET-2026";
 
-    const noInviteAdminRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Rogue Admin",
-          email: "rogue@northridge.edu",
-          password: "Password123",
-          role: "admin",
-          institution: "Northridge High",
-        },
-      })
-    );
-    expect(noInviteAdminRes.status).toBe(403);
+    for (const extraBody of [
+      {},
+      { adminInviteCode: "WRONG-CODE" },
+      { adminInviteCode: "INST-ADMIN-SECRET-2026" },
+    ]) {
+      const publicAdminRes = await registerPost(
+        makeReq("http://localhost/api/auth/register", {
+          method: "POST",
+          body: {
+            name: "Rogue Admin",
+            email: "rogue@northridge.edu",
+            password: "Password123",
+            role: "admin",
+            institution: "Northridge High",
+            ...extraBody,
+          },
+        })
+      );
+      expect(publicAdminRes.status).toBe(403);
+      const errJson = (await publicAdminRes.json()) as { code?: string };
+      expect(errJson.code).toBe("ROLE_INVITATION_REQUIRED");
+    }
 
-    const wrongInviteAdminRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Rogue Admin",
-          email: "rogue@northridge.edu",
-          password: "Password123",
-          role: "admin",
-          institution: "Northridge High",
-          adminInviteCode: "WRONG-CODE",
-        },
-      })
-    );
-    expect(wrongInviteAdminRes.status).toBe(403);
+    (process.env as Record<string, string | undefined>).NODE_ENV = "test";
+    const { token: northridgeAdminToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "northridge-adm",
+      role: "admin",
+      name: "Northridge Admin",
+      email: "admin@northridge.edu",
+      password: "Password123",
+      institution: "Northridge High",
+    });
 
-    const validAdminRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Northridge Admin",
-          email: "admin@northridge.edu",
-          password: "Password123",
-          role: "admin",
-          institution: "Northridge High",
-          adminInviteCode: "INST-ADMIN-SECRET-2026",
-        },
-      })
-    );
-    expect(validAdminRes.status).toBe(200);
-    const northridgeAdminToken = extractSessionCookie(validAdminRes.headers.get("set-cookie"))!;
-
-    // Register a non-demo student at Phoenix International School
-    const extStuRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Kiran Patel",
-          email: "kiran@phoenix.org",
-          password: "Password123",
-          role: "student",
-          institution: "Phoenix International School",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 9",
-          age: 14,
-        },
-      })
-    );
-    expect(extStuRes.status).toBe(200);
+    // Register and verify a non-demo student at Phoenix International School
+    await registerPendingVerifyAndSignIn({
+      name: "Kiran Patel",
+      email: "kiran@phoenix.org",
+      password: "Password123",
+      role: "student",
+      institution: "Phoenix International School",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 9",
+      age: 14,
+    });
     const db = await readServerDb();
     const kiranAccount = db.accounts.find((a) => a.email === "kiran@phoenix.org")!;
 
@@ -462,23 +596,16 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
 
   // ── SEC-07 & SEC-09: Password Reset / Change Token Redaction & Session Invalidation ─────────
   it("SEC-07 & SEC-09: never leaks reset tokens & revokes old sessions on reset/change password", async () => {
-    const regRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Vikram Sethi",
-          email: "vikram@learner.org",
-          password: "InitialPassword1",
-          role: "student",
-          institution: "Sunrise School",
-          stageId: "stage_3_11_12",
-          classOrYear: "Class 12",
-          age: 17,
-        },
-      })
-    );
-    expect(regRes.status).toBe(200);
-    const initialToken = extractSessionCookie(regRes.headers.get("set-cookie"))!;
+    const { token: initialToken } = await registerPendingVerifyAndSignIn({
+      name: "Vikram Sethi",
+      email: "vikram@learner.org",
+      password: "InitialPassword1",
+      role: "student",
+      institution: "Sunrise School",
+      stageId: "stage_3_11_12",
+      classOrYear: "Class 12",
+      age: 17,
+    });
 
     // forgot-password never exposes devResetPath/token even outside production
     const forgotRes = await forgotPasswordPost(
@@ -495,19 +622,14 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     expect(forgotJson.token).toBeUndefined();
 
     // admin-reset-link returns 503 when RESEND_API_KEY missing & never leaks raw link
-    const adminRegRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Sunrise Admin",
-          email: "admin@sunrise.org",
-          password: "AdminPassword1",
-          role: "admin",
-          institution: "Sunrise School",
-        },
-      })
-    );
-    const sunriseAdminToken = extractSessionCookie(adminRegRes.headers.get("set-cookie"))!;
+    const { token: sunriseAdminToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "sunrise-adm",
+      role: "admin",
+      name: "Sunrise Admin",
+      email: "admin@sunrise.org",
+      password: "AdminPassword1",
+      institution: "Sunrise School",
+    });
     const dbNow = await readServerDb();
     const vikramAcct = dbNow.accounts.find((a) => a.email === "vikram@learner.org")!;
 
@@ -597,8 +719,8 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
   });
 
   // ── SEC-05: Dual IP+Account Login Rate Limiting & Direct Supabase Audit Logging ───────────
-  it("SEC-05: rate-limits repeated failed logins across IPs and checks distributed Supabase audit_logs", async () => {
-    await registerPost(
+  it("SEC-05: rate-limits repeated failed logins across IPs and checks distributed Supabase rate limits & audit_logs", async () => {
+    const regRateRes = await registerPost(
       makeReq("http://localhost/api/auth/register", {
         method: "POST",
         body: {
@@ -613,8 +735,10 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
         },
       })
     );
+    expect(regRateRes.status).toBe(201);
+    const regRateJson = (await regRateRes.json()) as { developmentVerificationUrl?: string };
 
-    // 5 failed logins from same IP trigger per-IP lockout (429 on 6th)
+    // Wrong passwords against an unverified account must return 401 and trigger IP rate-limiting (never leak 403 or bypass limiter)
     for (let i = 1; i <= 5; i++) {
       const sameIpFail = await loginPost(
         makeReq("http://localhost/api/auth/login", {
@@ -635,6 +759,16 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     );
     expect(sameIpBlocked.status).toBe(429);
     expect(sameIpBlocked.headers.get("Retry-After")).toBeTruthy();
+
+    // Verify email before testing post-reset login recovery
+    const verifyTok = new URL(regRateJson.developmentVerificationUrl!).searchParams.get("token")!;
+    const verifyRateRes = await verifyEmailPost(
+      makeReq("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token: verifyTok },
+      })
+    );
+    expect(verifyRateRes.status).toBe(200);
 
     // 10 failed logins across 10 rotating IPs trigger account-wide lockout (429 on 11th)
     resetAllRateLimitsForTests();
@@ -683,16 +817,18 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     );
     expect(postResetLogin.status).toBe(200);
 
-    // Supabase mode: failed login writes directly to /rest/v1/audit_logs WITHOUT touching phoenix_state upsert,
-    // and checkDistributedLoginRateLimit blocks when audit_logs shows 5 recent failures across cold workers.
+    // Production Supabase mode: checkDistributedLoginRateLimit enforces login_rate_limits table/RPC directly
+    // and failed logins record both distributed RPC attempt and direct /rest/v1/audit_logs POST without phoenix_state upsert.
     clearServerDbCacheForTests();
     resetAllRateLimitsForTests();
+    (process.env as Record<string, string | undefined>).NODE_ENV = "production";
     process.env.SUPABASE_URL = "https://mocked.supabase.co";
     process.env.SUPABASE_SERVICE_ROLE_KEY = "mock-service-role-key";
 
     const dbWithKnownUser = createSeedDatabase();
     dbWithKnownUser.accounts.push({
       ...acct,
+      emailVerified: true,
       passwordHash: hashPassword("RecoveredPassword2"),
     });
 
@@ -710,15 +846,18 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
             headers: { "Content-Type": "application/json" },
           });
         }
-        if (url.includes("/rest/v1/audit_logs") && method === "GET") {
-          const fakeFailures = Array.from({ length: 10 }, (_, idx) => ({
-            action: "AUTH_LOGIN_FAILED",
-            created_at: new Date(Date.now() - idx * 1000).toISOString(),
-          }));
-          return new Response(JSON.stringify(fakeFailures), {
-            status: 200,
-            headers: { "Content-Type": "application/json" },
-          });
+        if (url.includes("/rest/v1/login_rate_limits") && method === "GET") {
+          return new Response(
+            JSON.stringify({
+              attempt_count: 10,
+              window_started_at: new Date().toISOString(),
+              blocked_until: null,
+            }),
+            {
+              status: 200,
+              headers: { "Content-Type": "application/json" },
+            }
+          );
         }
         return new Response(JSON.stringify([]), {
           status: 201,
@@ -731,7 +870,7 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     expect(distCheck.allowed).toBe(false);
     expect(distCheck.retryAfterSeconds).toBe(900);
 
-    // Trigger one failed login via audit_logs direct mode (returns 0 failed rows initially on GET so attempt executes)
+    // Trigger one failed login via direct production RPC + audit_logs mode
     resetAllRateLimitsForTests();
     supabaseCalls.length = 0;
     vi.stubGlobal(
@@ -745,6 +884,18 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
             status: 200,
             headers: { "Content-Type": "application/json" },
           });
+        }
+        if (url.includes("/rest/v1/login_rate_limits") && method === "GET") {
+          return new Response(JSON.stringify(null), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.includes("/rest/v1/rpc/check_and_record_rate_limit")) {
+          return new Response(
+            JSON.stringify([{ allowed: true, remaining: 4, retry_after_seconds: 0 }]),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
         }
         return new Response(JSON.stringify([]), {
           status: 200,
@@ -764,6 +915,9 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
       supabaseCalls.some((c) => c.url.includes("/rest/v1/audit_logs") && c.method === "POST")
     ).toBe(true);
     expect(
+      supabaseCalls.some((c) => c.url.includes("/rest/v1/rpc/check_and_record_rate_limit"))
+    ).toBe(true);
+    expect(
       supabaseCalls.some(
         (c) => c.url.includes("/rest/v1/phoenix_state") && c.method !== "GET"
       )
@@ -772,38 +926,27 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
 
   // ── SEC-04, SEC-06, SEC-08, SEC-12: Ownership, Notifications, URLs & Six Roles ────────────
   it("SEC-04/06/08/12: enforces notification, job, interview, counsellor, teacher & student ownership + URL safety", async () => {
-    // Register Student A & Student B (non-demo users)
-    const stuARes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Student A",
-          email: "stua@school.edu",
-          password: "Password123",
-          role: "student",
-          institution: "Alpha Academy",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 10",
-          age: 15,
-        },
-      })
-    );
-    const stuBRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Student B",
-          email: "stub@school.edu",
-          password: "Password123",
-          role: "student",
-          institution: "Alpha Academy",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 10",
-          age: 15,
-        },
-      })
-    );
-    const stuAToken = extractSessionCookie(stuARes.headers.get("set-cookie"))!;
+    // Register & verify Student A & Student B (non-demo users)
+    const { token: stuAToken } = await registerPendingVerifyAndSignIn({
+      name: "Student A",
+      email: "stua@school.edu",
+      password: "Password123",
+      role: "student",
+      institution: "Alpha Academy",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
+    await registerPendingVerifyAndSignIn({
+      name: "Student B",
+      email: "stub@school.edu",
+      password: "Password123",
+      role: "student",
+      institution: "Alpha Academy",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
     const dbBase = await readServerDb();
     const stuA = dbBase.students.find((s) => s.email === "stua@school.edu")!;
     const stuB = dbBase.students.find((s) => s.email === "stub@school.edu")!;
@@ -835,7 +978,6 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
         ...dbBase.notifications,
       ],
     });
-    expect(stuBRes.status).toBe(200);
 
     // Notification ownership: Student A blocked from Student B's notification (403)
     const crossRead = await phoenixPost(
@@ -918,20 +1060,15 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     );
     expect(xssEvalRes.status).toBe(400);
 
-    // Teacher cross-institution isolation
-    const alphaTeacherRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Alpha Teacher",
-          email: "teacher@alpha.edu",
-          password: "Password123",
-          role: "teacher",
-          institution: "Alpha Academy",
-        },
-      })
-    );
-    const alphaTeacherToken = extractSessionCookie(alphaTeacherRes.headers.get("set-cookie"))!;
+    // Teacher cross-institution isolation (authorized fixture after verifying public teacher signup rejection)
+    const { token: alphaTeacherToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "alpha-tea",
+      role: "teacher",
+      name: "Alpha Teacher",
+      email: "teacher@alpha.edu",
+      password: "Password123",
+      institution: "Alpha Academy",
+    });
 
     const crossAssignRes = await phoenixPost(
       makeReq("http://localhost/api/phoenix", {
@@ -992,19 +1129,14 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     expect(sameAssignRes.status).toBe(200);
 
     // Counsellor ownership: external counsellor blocked from completing Dr. Kavita's meeting
-    const extCounsellorRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "External Counsellor",
-          email: "counsellor@alpha.edu",
-          password: "Password123",
-          role: "counsellor",
-          institution: "Alpha Academy",
-        },
-      })
-    );
-    const extCounsellorToken = extractSessionCookie(extCounsellorRes.headers.get("set-cookie"))!;
+    const { token: extCounsellorToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "alpha-cou",
+      role: "counsellor",
+      name: "External Counsellor",
+      email: "counsellor@alpha.edu",
+      password: "Password123",
+      institution: "Alpha Academy",
+    });
     const crossMeetingRes = await phoenixPost(
       makeReq("http://localhost/api/phoenix", {
         method: "POST",
@@ -1019,32 +1151,24 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
     expect(crossMeetingRes.status).toBe(403);
 
     // Recruiter ownership: server-authoritative company + cross-company toggle/interview block
-    const recARes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Recruiter One",
-          email: "hr@acme.io",
-          password: "Password123",
-          role: "recruiter",
-          companyName: "Acme Corp",
-        },
-      })
-    );
-    const recBRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Recruiter Two",
-          email: "hr@beta.io",
-          password: "Password123",
-          role: "recruiter",
-          companyName: "Beta Corp",
-        },
-      })
-    );
-    const recAToken = extractSessionCookie(recARes.headers.get("set-cookie"))!;
-    const recBToken = extractSessionCookie(recBRes.headers.get("set-cookie"))!;
+    const { token: recAToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "acme-rec",
+      role: "recruiter",
+      name: "Recruiter One",
+      email: "hr@acme.io",
+      password: "Password123",
+      institution: "Acme Corp",
+      companyName: "Acme Corp",
+    });
+    const { token: recBToken } = await provisionVerifiedPrivilegedUser({
+      idSuffix: "beta-rec",
+      role: "recruiter",
+      name: "Recruiter Two",
+      email: "hr@beta.io",
+      password: "Password123",
+      institution: "Beta Corp",
+      companyName: "Beta Corp",
+    });
 
     const createJobRes = await phoenixPost(
       makeReq("http://localhost/api/phoenix", {
@@ -1189,23 +1313,17 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
 
   // ── SEC-12: Demo Reset Disabled in Production & Isolated to Demo Records ────────────────────
   it("SEC-12: permanently disables reset in production & preserves registered customer data on dev demo reset", async () => {
-    // Register a customer student + admin
-    const custStuRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Customer Learner",
-          email: "customer@school.org",
-          password: "Password123",
-          role: "student",
-          institution: "Customer School",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 10",
-          age: 15,
-        },
-      })
-    );
-    expect(custStuRes.status).toBe(200);
+    // Register & verify a customer student
+    await registerPendingVerifyAndSignIn({
+      name: "Customer Learner",
+      email: "customer@school.org",
+      password: "Password123",
+      role: "student",
+      institution: "Customer School",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
 
     const devAdminToken = signSessionToken({
       accountId: "acc-admin",
@@ -1263,23 +1381,16 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
   // ── SEC-09: Database Revocation & No Silent Auth Failures ───────────────────────────────────
   it("SEC-09: enforces revoked_sessions DB check & surfaces persistence/email failures instead of succeeding silently", async () => {
     const db = await readServerDb();
-    const regRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Audit Checked User",
-          email: "audituser@school.org",
-          password: "Password123",
-          role: "student",
-          institution: "Audit School",
-          stageId: "stage_2_9_10",
-          classOrYear: "Class 10",
-          age: 15,
-        },
-      })
-    );
-    expect(regRes.status).toBe(200);
-    const userToken = extractSessionCookie(regRes.headers.get("set-cookie"))!;
+    const { token: userToken } = await registerPendingVerifyAndSignIn({
+      name: "Audit Checked User",
+      email: "audituser@school.org",
+      password: "Password123",
+      role: "student",
+      institution: "Audit School",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
     const dbWithUser = await readServerDb();
     void db;
 
@@ -1424,38 +1535,26 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
 
   // ── Guardian Invite Expiry & Anti-Transfer Check ───────────────────────────────────────────
   it("SEC-02 Regression: rejects expired guardian invite codes & prevents transferring codes to another child", async () => {
-    const stuARes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Child Alpha",
-          email: "alpha@school.org",
-          password: "Password123",
-          role: "student",
-          institution: "Twin School",
-          stageId: "stage_1_6_8",
-          classOrYear: "Class 7",
-          age: 12,
-        },
-      })
-    );
-    const stuBRes = await registerPost(
-      makeReq("http://localhost/api/auth/register", {
-        method: "POST",
-        body: {
-          name: "Child Beta",
-          email: "beta@school.org",
-          password: "Password123",
-          role: "student",
-          institution: "Twin School",
-          stageId: "stage_1_6_8",
-          classOrYear: "Class 7",
-          age: 12,
-        },
-      })
-    );
-    expect(stuBRes.status).toBe(200);
-    const stuAToken = extractSessionCookie(stuARes.headers.get("set-cookie"))!;
+    const { token: stuAToken } = await registerPendingVerifyAndSignIn({
+      name: "Child Alpha",
+      email: "alpha@school.org",
+      password: "Password123",
+      role: "student",
+      institution: "Twin School",
+      stageId: "stage_1_6_8",
+      classOrYear: "Class 7",
+      age: 12,
+    });
+    await registerPendingVerifyAndSignIn({
+      name: "Child Beta",
+      email: "beta@school.org",
+      password: "Password123",
+      role: "student",
+      institution: "Twin School",
+      stageId: "stage_1_6_8",
+      classOrYear: "Class 7",
+      age: 12,
+    });
 
     const invRes = await guardianInvitePost(
       makeReq("http://localhost/api/auth/guardian-invite", {
@@ -1507,5 +1606,95 @@ describe("Phase 1 Security & Auth Hardening Suite (SEC-01 through SEC-12)", () =
       })
     );
     expect(expiredRes.status).toBe(403);
+  });
+
+  // ── Email Verification Token Expiry, Deactivation Preservation & Pre-Verify API Block ──────
+  it("Email Verification Regression: rejects expired tokens, preserves deactivation state, and blocks unverified tokens at API boundary", async () => {
+    const regRes = await registerPost(
+      makeReq("http://localhost/api/auth/register", {
+        method: "POST",
+        body: {
+          name: "Verification Guard User",
+          email: "verifyguard@school.org",
+          password: "Password123",
+          role: "student",
+          institution: "Guard School",
+          stageId: "stage_2_9_10",
+          classOrYear: "Class 10",
+          age: 15,
+        },
+      })
+    );
+    expect(regRes.status).toBe(201);
+    const regJson = (await regRes.json()) as { developmentVerificationUrl?: string };
+    const token = new URL(regJson.developmentVerificationUrl!).searchParams.get("token")!;
+
+    const dbPending = await readServerDb();
+    const pendingAcct = dbPending.accounts.find((a) => a.email === "verifyguard@school.org")!;
+    expect(pendingAcct.emailVerified).toBe(false);
+
+    // Even if an attacker held a signed cookie while unverified, requireAuthenticatedActor rejects it (403)
+    const preVerifySession = signSessionToken({
+      accountId: pendingAcct.id,
+      role: pendingAcct.role,
+      email: pendingAcct.email,
+      name: pendingAcct.name,
+      linkedProfileId: pendingAcct.linkedProfileId,
+      isDemo: false,
+      gen: pendingAcct.sessionGeneration ?? 0,
+    });
+    const apiAttempt = await phoenixGet(
+      makeReq("http://localhost/api/phoenix", { token: preVerifySession })
+    );
+    expect(apiAttempt.status).toBe(403);
+
+    // Expired verification token is rejected cleanly (400) and keeps emailVerified=false
+    await writeServerDb({
+      ...dbPending,
+      emailVerifications: (dbPending.emailVerifications ?? []).map((entry) =>
+        entry.accountId === pendingAcct.id
+          ? { ...entry, expiresAt: new Date(Date.now() - 60_000).toISOString() }
+          : entry
+      ),
+    });
+    const expiredVerifyRes = await verifyEmailPost(
+      makeReq("http://localhost/api/auth/verify-email", {
+        method: "POST",
+        body: { token },
+      })
+    );
+    expect(expiredVerifyRes.status).toBe(400);
+    const dbAfterExpired = await readServerDb();
+    expect(
+      dbAfterExpired.accounts.find((a) => a.id === pendingAcct.id)?.emailVerified
+    ).toBe(false);
+
+    // Admin deactivation must remain intact even if email verification completes
+    const { token: freshToken } = await registerPendingVerifyAndSignIn({
+      name: "Deactivated Pending User",
+      email: "deactivated.verify@school.org",
+      password: "Password123",
+      role: "student",
+      institution: "Guard School",
+      stageId: "stage_2_9_10",
+      classOrYear: "Class 10",
+      age: 15,
+    });
+    expect(freshToken).toBeTruthy();
+    const dbCur = await readServerDb();
+    const deactAcct = dbCur.accounts.find((a) => a.email === "deactivated.verify@school.org")!;
+    await writeServerDb({
+      ...dbCur,
+      accounts: dbCur.accounts.map((a) =>
+        a.id === deactAcct.id ? { ...a, isActive: false } : a
+      ),
+    });
+    const deactLogin = await loginPost(
+      makeReq("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "deactivated.verify@school.org", password: "Password123" },
+      })
+    );
+    expect(deactLogin.status).toBe(403);
   });
 });

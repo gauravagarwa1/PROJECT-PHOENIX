@@ -21,6 +21,7 @@ import {
   clearLoginRateKeys,
   extractClientIp,
   recordFailedLogin,
+  RateLimitUnavailableError,
 } from "@/lib/rateLimit";
 import {
   DatabaseConfigurationError,
@@ -94,6 +95,7 @@ export async function POST(req: NextRequest) {
       const demoAcc = db.accounts.find(
         (a) =>
           a.role === targetRole &&
+          a.isActive !== false &&
           (a.isDemo || a.email.endsWith("@phoenix.demo"))
       );
       if (!demoAcc) {
@@ -171,6 +173,23 @@ export async function POST(req: NextRequest) {
 
     const email = parsed.data.email.trim().toLowerCase();
     const password = parsed.data.password;
+    const account = db.accounts.find((a) => a.email.toLowerCase() === email);
+    const demoMode = isDemoAuthEnabled();
+    const isDemoAccountRecord = Boolean(
+      account &&
+        (account.isDemo || account.email.toLowerCase().endsWith("@phoenix.demo"))
+    );
+
+    // Reject disabled demo accounts before consulting distributed rate-limit storage.
+    // This is a deterministic deployment policy decision and must not become a 503
+    // merely because the rate-limit backend is unavailable.
+    if (isDemoAccountRecord && !isDemoShowcaseServerEnabled()) {
+      return NextResponse.json(
+        { ok: false, error: "Demo accounts are disabled in this deployment." },
+        { status: 403 }
+      );
+    }
+
     const ipRateKey = `${ip}:${email}`;
     const acctRateKey = `acct:${email}`;
     const limit = await checkDistributedLoginRateLimit(ip, email);
@@ -188,20 +207,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const account = db.accounts.find((a) => a.email.toLowerCase() === email);
-    const demoMode = isDemoAuthEnabled();
-    const isDemoAccountRecord = Boolean(
-      account &&
-        (account.isDemo || account.email.toLowerCase().endsWith("@phoenix.demo"))
-    );
-
-    if (isDemoAccountRecord && !isDemoShowcaseServerEnabled()) {
-      return NextResponse.json(
-        { ok: false, error: "Demo accounts are disabled in this deployment." },
-        { status: 403 }
-      );
-    }
-
     // Demo accounts only sign in with demo passwords when demo auth is enabled
     const valid =
       account &&
@@ -211,13 +216,7 @@ export async function POST(req: NextRequest) {
             demoMode && isDemoAccountRecord && account.password && account.password === password
           ));
 
-    if (!account || account.isActive === false || !valid) {
-      if (account && account.isActive === false) {
-        return NextResponse.json(
-          { ok: false, error: "This account has been deactivated." },
-          { status: 403 }
-        );
-      }
+    if (!account || !valid) {
       recordFailedLogin(ipRateKey, 5);
       recordFailedLogin(acctRateKey, 10);
       await Promise.all([
@@ -261,6 +260,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "Invalid email or password." },
         { status: 401 }
+      );
+    }
+
+    if (account.isActive === false) {
+      return NextResponse.json(
+        { ok: false, error: "This account has been deactivated." },
+        { status: 403 }
+      );
+    }
+
+    if (!account.isDemo && account.emailVerified === false) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Please verify your email address before signing in. Check your inbox for the verification link.",
+        },
+        { status: 403 }
       );
     }
 
@@ -336,6 +353,9 @@ export async function POST(req: NextRequest) {
     });
     return res;
   } catch (err) {
+    if (err instanceof RateLimitUnavailableError) {
+      return NextResponse.json({ ok: false, error: "Sign-in protection is temporarily unavailable. Please try again shortly." }, { status: 503 });
+    }
     if (err instanceof RevisionConflictError) {
       return NextResponse.json(
         {
