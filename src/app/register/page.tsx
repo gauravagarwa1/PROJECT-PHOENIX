@@ -9,18 +9,14 @@ import { motion, useReducedMotion } from "framer-motion";
 import {
   ArrowLeft,
   ArrowRight,
-  Briefcase,
   CheckCircle2,
-  Compass,
   GraduationCap,
-  Layers,
   ShieldCheck,
-  UserCheck,
   UserPlus,
   Users,
 } from "lucide-react";
 import { usePhoenix } from "@/context/PhoenixContext";
-import { AcademicStageId, UserRole } from "@/types/phoenix";
+import { AcademicStageId } from "@/types/phoenix";
 
 const registerSchema = z
   .object({
@@ -33,7 +29,7 @@ const registerSchema = z
       .regex(/[a-z]/, "Include at least one lowercase letter")
       .regex(/[0-9]/, "Include at least one number"),
     confirmPassword: z.string().min(1, "Please confirm your password"),
-    role: z.enum(["student", "teacher", "parent", "counsellor", "admin", "recruiter"]),
+    role: z.enum(["student", "parent"]),
     institution: z.string().min(2, "Enter school, college, or organization name"),
     location: z.string().optional(),
     // Role-specific optional fields
@@ -65,13 +61,9 @@ const registerSchema = z
 
 type RegisterFormValues = z.infer<typeof registerSchema>;
 
-const ROLE_CARDS: { role: UserRole; label: string; desc: string; icon: React.ReactNode }[] = [
+const ROLE_CARDS: { role: "student" | "parent"; label: string; desc: string; icon: React.ReactNode }[] = [
   { role: "student", label: "Student", desc: "Class 6 to Graduation", icon: <GraduationCap className="h-4 w-4" /> },
-  { role: "teacher", label: "Teacher", desc: "Mentor & Grade", icon: <UserCheck className="h-4 w-4" /> },
   { role: "parent", label: "Parent", desc: "Child Growth Reports", icon: <Users className="h-4 w-4" /> },
-  { role: "counsellor", label: "Counsellor", desc: "Stream & Career Advice", icon: <Compass className="h-4 w-4" /> },
-  { role: "admin", label: "Admin", desc: "Institution Analytics", icon: <Layers className="h-4 w-4" /> },
-  { role: "recruiter", label: "Recruiter", desc: "Hire Opted-In Grads", icon: <Briefcase className="h-4 w-4" /> },
 ];
 
 export default function RegisterPage() {
@@ -79,6 +71,11 @@ export default function RegisterPage() {
   const { registerAccount } = usePhoenix();
   const [hydrated, setHydrated] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [verificationNotice, setVerificationNotice] = useState<string | null>(null);
+  const [developmentVerificationUrl, setDevelopmentVerificationUrl] = useState<string | null>(null);
+  const [registeredEmail, setRegisteredEmail] = useState<string | null>(null);
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendNotice, setResendNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setHydrated(true);
@@ -111,14 +108,57 @@ export default function RegisterPage() {
 
   const onSubmit = async (vals: RegisterFormValues) => {
     setServerError(null);
+    setVerificationNotice(null);
+    setDevelopmentVerificationUrl(null);
+    setRegisteredEmail(null);
+    setResendNotice(null);
     const { confirmPassword, ...payload } = vals;
     void confirmPassword;
     const res = await registerAccount(payload);
-    if (!res.ok || !res.role) {
+    if (!res.ok) {
       setServerError(res.error ?? "Unable to create account.");
       return;
     }
+    if (res.verificationRequired) {
+      setRegisteredEmail(vals.email.trim());
+      setVerificationNotice("Account created. Please verify your email using the link sent to your inbox before signing in.");
+      setDevelopmentVerificationUrl(res.verificationUrl ?? null);
+      return;
+    }
+    if (!res.role) {
+      setServerError("Account created, but sign-in is not available yet. Please verify your email.");
+      return;
+    }
     window.location.assign(`/${res.role}`);
+  };
+
+  const resendVerification = async () => {
+    if (!registeredEmail || resendBusy) return;
+    setResendBusy(true);
+    setResendNotice(null);
+    try {
+      const response = await fetch("/api/auth/resend-verification", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: registeredEmail }),
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        developmentVerificationUrl?: string;
+      };
+      if (!response.ok || !data.ok) {
+        setResendNotice(data.error ?? "Unable to resend the verification email. Please try again.");
+        return;
+      }
+      setResendNotice(data.message ?? "If the account requires verification, a new link will be sent.");
+      setDevelopmentVerificationUrl(data.developmentVerificationUrl ?? null);
+    } catch {
+      setResendNotice("Network error while requesting a new verification email.");
+    } finally {
+      setResendBusy(false);
+    }
   };
 
   return (
@@ -201,6 +241,9 @@ export default function RegisterPage() {
                   );
                 })}
               </div>
+              <p className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                Teacher, counsellor, institution administrator, and recruiter accounts are created only through an approved institution or organisation invitation. Contact your institution administrator to request access.
+              </p>
             </div>
 
             {/* Common Account Fields */}
@@ -259,7 +302,7 @@ export default function RegisterPage() {
 
               <div className="sm:col-span-2">
                 <label className="block text-xs font-bold text-navy mb-1">
-                  {activeRole === "recruiter" ? "Company / Organization" : "School / University / Institution"}
+                  School / University / Institution
                 </label>
                 <input
                   type="text"
@@ -419,32 +462,35 @@ export default function RegisterPage() {
               </div>
             )}
 
-            {activeRole === "recruiter" && (
-              <div className="rounded-2xl border border-phoenix-100 bg-lavender-50/60 p-4 grid sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-bold text-navy mb-1">Company Name</label>
-                  <input
-                    type="text"
-                    {...register("companyName")}
-                    placeholder="e.g., Acme Analytics"
-                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-navy mb-1">Industry</label>
-                  <input
-                    type="text"
-                    {...register("industry")}
-                    placeholder="e.g., Fintech, CleanTech, SaaS"
-                    className="w-full rounded-xl border border-phoenix-200 bg-white px-3 py-2 text-xs text-navy"
-                  />
-                </div>
-              </div>
-            )}
-
             {serverError && (
               <div className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-700">
                 {serverError}
+              </div>
+            )}
+            {verificationNotice && (
+              <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs font-semibold text-emerald-800">
+                {verificationNotice} After verification, return to <Link href="/login" className="underline">Sign In</Link>.
+                {developmentVerificationUrl && (
+                  <span className="mt-2 block">
+                    Development-only link: <a href={developmentVerificationUrl} className="underline break-all">Verify email</a>
+                  </span>
+                )}
+                {registeredEmail && (
+                  <div className="mt-3 border-t border-emerald-200 pt-3">
+                    <p className="text-xs font-medium text-emerald-900">
+                      Didn&apos;t receive the email? Check your spam folder, then request another link.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resendVerification}
+                      disabled={resendBusy}
+                      className="mt-2 inline-flex items-center justify-center rounded-lg border border-emerald-300 bg-white px-3 py-2 text-xs font-bold text-emerald-800 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {resendBusy ? "Sending..." : "Resend verification email"}
+                    </button>
+                    {resendNotice && <p role="status" className="mt-2 text-xs font-medium text-emerald-900">{resendNotice}</p>}
+                  </div>
+                )}
               </div>
             )}
 
