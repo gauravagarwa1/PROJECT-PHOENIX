@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   appendAuditLog,
+  canAccessStudentRecord,
+  isSeedDemoProfileId,
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
@@ -50,16 +52,27 @@ export async function GET(req: NextRequest) {
 
   try {
     const tx = await mutateServerDbWithConcurrency((freshDb) => {
+      const actorAccount = freshDb.accounts.find((a) => a.id === actor.accountId);
+      const effectiveIsDemo = Boolean(isDemoActor || actorAccount?.isDemo);
+
       // Server-enforced privacy guardrail: never expose minors, unverified DOBs,
-      // demo accounts (to non-demo recruiters), DOB, or private fields.
+      // demo/seed profiles (to non-demo actors), cross-institution students (to non-demo admins),
+      // DOB, or private fields.
       const eligible = mapSafeCandidates(
         getEligibleRecruiterCandidates(freshDb.students, {
-          includeDemo: isDemoActor,
-        }).filter(
-          (s) =>
-            isDemoActor ||
-            !freshDb.accounts.some((a) => a.linkedProfileId === s.id && Boolean(a.isDemo))
-        )
+          includeDemo: effectiveIsDemo,
+        }).filter((s) => {
+          if (!effectiveIsDemo) {
+            if (isSeedDemoProfileId(s.id) || s.isDemo) return false;
+            if (freshDb.accounts.some((a) => a.linkedProfileId === s.id && Boolean(a.isDemo))) {
+              return false;
+            }
+          }
+          if (actor.role === "admin") {
+            return canAccessStudentRecord(actor, s, freshDb);
+          }
+          return true;
+        })
       );
 
       const audited = appendAuditLog(freshDb, {

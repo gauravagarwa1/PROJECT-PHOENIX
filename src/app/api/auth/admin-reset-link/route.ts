@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import {
   appendAuditLog,
-  isSameInstitution,
+  isSameTenantInstitution,
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
@@ -58,7 +58,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (targetAccount.isDemo) {
+  if (targetAccount.isDemo || targetAccount.email.toLowerCase().endsWith("@phoenix.demo")) {
     return NextResponse.json(
       { ok: false, error: "Fixed demo sandbox accounts cannot have their password reset." },
       { status: 403 }
@@ -66,7 +66,19 @@ export async function POST(req: NextRequest) {
   }
 
   const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
-  if (!isSameInstitution(actorAccount?.institution, targetAccount.institution)) {
+  const actorIsDemo = Boolean(
+    actor.isDemo ||
+      actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+      actorAccount?.isDemo
+  );
+  if (actorIsDemo) {
+    return NextResponse.json(
+      { ok: false, error: "Forbidden: demo sandbox administrators cannot reset customer accounts." },
+      { status: 403 }
+    );
+  }
+
+  if (!isSameTenantInstitution(actorAccount, targetAccount)) {
     const blockedDb = appendAuditLog(db, {
       actorUserId: actor.accountId,
       actorRole: actor.role,

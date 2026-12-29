@@ -8,7 +8,9 @@ import {
   canRecruiterAccessJob,
   isAdultStudentEligible,
   isDiscoverableCandidate,
-  isSameInstitution,
+  isSameCompany,
+  isSameTenantInstitution,
+  isSeedDemoJobId,
   requireAuthenticatedActor,
   requireRole,
   resolveRecruiterCompanyName,
@@ -395,6 +397,16 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
+        const targetStudent = db.students.find((s) => s.id === op.studentId);
+        if (!targetStudent) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, targetStudent, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify student state outside your institution." },
+            { status: 403 }
+          );
+        }
         if (op.action === "toggle_bookmark") {
           nextDb = PhoenixRepository.toggleBookmark(db, op.studentId, op.projectId);
         } else if (op.action === "start_project") {
@@ -416,6 +428,16 @@ export async function POST(req: NextRequest) {
         if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
           return NextResponse.json(
             { ok: false, error: "Forbidden: cannot submit work on behalf of another student." },
+            { status: 403 }
+          );
+        }
+        const submitStudent = db.students.find((s) => s.id === op.studentId);
+        if (!submitStudent) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, submitStudent, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot submit work for a student outside your institution." },
             { status: 403 }
           );
         }
@@ -598,11 +620,32 @@ export async function POST(req: NextRequest) {
         };
         if (op.patch.name !== undefined) safePatch.name = op.patch.name;
         if (op.patch.institution !== undefined) {
-          if (actor.role === "admin" && !actor.isDemo) {
-            const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+          const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+          const isDemoActor = Boolean(
+            actor.isDemo ||
+              actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+              actorAccount?.isDemo
+          );
+          if (!isDemoActor && actor.role === "student") {
+            const incomingInst = op.patch.institution.trim().toLowerCase();
+            const currentInst = student.institution.trim().toLowerCase();
+            if (incomingInst !== currentInst) {
+              return NextResponse.json(
+                {
+                  ok: false,
+                  error: "Forbidden: students cannot reassign their own institution.",
+                },
+                { status: 403 }
+              );
+            }
+          }
+          if (actor.role === "admin" && !isDemoActor) {
             if (
-              actorAccount?.institution &&
-              !isSameInstitution(actorAccount.institution, op.patch.institution)
+              !actorAccount ||
+              !isSameTenantInstitution(actorAccount, {
+                institution: op.patch.institution,
+                institutionId: student.institutionId,
+              })
             ) {
               return NextResponse.json(
                 { ok: false, error: "Forbidden: cannot reassign student across institutions." },
@@ -690,6 +733,16 @@ export async function POST(req: NextRequest) {
         if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
           return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
         }
+        const mentorshipStudent = db.students.find((s) => s.id === op.studentId);
+        if (!mentorshipStudent) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, mentorshipStudent, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot request mentorship outside your institution." },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.addMentorshipRequest(db, {
           studentId: op.studentId,
           mentorId: op.mentorId,
@@ -705,6 +758,16 @@ export async function POST(req: NextRequest) {
         if (actor.role === "student" && op.studentId !== actor.linkedProfileId) {
           return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
         }
+        const prepStudent = db.students.find((s) => s.id === op.studentId);
+        if (!prepStudent) {
+          return NextResponse.json({ ok: false, error: "Student not found." }, { status: 404 });
+        }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, prepStudent, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot update career prep outside your institution." },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.updateCareerPrep(db, op.studentId, op.patch);
         break;
       }
@@ -712,19 +775,25 @@ export async function POST(req: NextRequest) {
       case "create_job": {
         const roleErr = requireRole(actor, ["recruiter", "admin"]);
         if (roleErr) return roleErr;
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
         const resolvedCompanyName =
           actor.role === "recruiter"
             ? resolveRecruiterCompanyName(actor, db)
             : op.job.companyName.trim() || "Phoenix Partner";
-        const matchedCompany = db.companies.find(
-          (c) => c.name.trim().toLowerCase() === resolvedCompanyName.toLowerCase()
+        const matchedCompany = db.companies.find((c) =>
+          actorAccount?.companyId?.trim()
+            ? c.id.trim().toLowerCase() === actorAccount.companyId.trim().toLowerCase()
+            : c.name.trim().toLowerCase() === resolvedCompanyName.toLowerCase()
         );
         const authoritativeJob = {
           ...op.job,
           companyId:
-            matchedCompany?.id ??
-            (actor.role === "recruiter" ? `comp-${actor.linkedProfileId}` : op.job.companyId),
-          companyName: resolvedCompanyName,
+            actor.role === "recruiter"
+              ? actorAccount?.companyId?.trim() ||
+                matchedCompany?.id ||
+                `comp-${actor.linkedProfileId}`
+              : matchedCompany?.id ?? op.job.companyId,
+          companyName: matchedCompany?.name ?? resolvedCompanyName,
           ...(actor.role === "recruiter" ? { recruiterProfileId: actor.linkedProfileId } : {}),
           createdByAccountId: actor.accountId,
         };
@@ -775,9 +844,24 @@ export async function POST(req: NextRequest) {
         if (!job) {
           return NextResponse.json({ ok: false, error: "Job posting not found." }, { status: 404 });
         }
-        if (actor.role === "recruiter" && !canRecruiterAccessJob(actor, job, db)) {
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+        const isDemoActor = Boolean(
+          actor.isDemo ||
+            actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+            actorAccount?.isDemo
+        );
+        if (
+          (actor.role === "recruiter" || actor.role === "admin") &&
+          !canRecruiterAccessJob(actor, job, db)
+        ) {
           return NextResponse.json(
             { ok: false, error: "Forbidden: cannot modify applications for another company's job." },
+            { status: 403 }
+          );
+        }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, candidate, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot modify applications outside your institution." },
             { status: 403 }
           );
         }
@@ -785,7 +869,7 @@ export async function POST(req: NextRequest) {
           !isAdultStudentEligible(candidate) ||
           (actor.role === "recruiter" &&
             !isDiscoverableCandidate(candidate, {
-              includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+              includeDemo: isDemoActor,
               accounts: db.accounts,
             }))
         ) {
@@ -797,8 +881,22 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
-        if (actor.role === "student" && candidate.id !== actor.linkedProfileId) {
-          return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+        if (actor.role === "student") {
+          if (candidate.id !== actor.linkedProfileId) {
+            return NextResponse.json({ ok: false, error: "Forbidden." }, { status: 403 });
+          }
+          if (!isDemoActor && isSeedDemoJobId(job.id)) {
+            return NextResponse.json(
+              { ok: false, error: "Forbidden: demo job postings are closed to customer accounts." },
+              { status: 403 }
+            );
+          }
+          if (job.status !== "open") {
+            return NextResponse.json(
+              { ok: false, error: "This role is not currently accepting applications." },
+              { status: 409 }
+            );
+          }
         }
         const computedMatch = computeCandidateJobMatch(candidate, job, db.studentProjects).matchScore;
 
@@ -847,6 +945,12 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
+        if (actor.role === "admin" && !canAccessStudentRecord(actor, candidate, db)) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot schedule interviews outside your institution." },
+            { status: 403 }
+          );
+        }
         nextDb = PhoenixRepository.scheduleInterview(db, {
           ...op,
           companyName: job.companyName,
@@ -877,11 +981,29 @@ export async function POST(req: NextRequest) {
             { status: 403 }
           );
         }
-        if (!interviewJob && actor.role === "recruiter") {
-          const actorCompany = resolveRecruiterCompanyName(actor, db);
-          if (interview.companyName.trim().toLowerCase() !== actorCompany.trim().toLowerCase()) {
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+        const isDemoActor = Boolean(
+          actor.isDemo ||
+            actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+            actorAccount?.isDemo
+        );
+        if (!interviewJob) {
+          if (actor.role === "recruiter") {
+            const actorCompany = resolveRecruiterCompanyName(actor, db);
+            if (
+              !isSameCompany(
+                { companyId: actorAccount?.companyId, companyName: actorCompany },
+                { companyName: interview.companyName }
+              )
+            ) {
+              return NextResponse.json(
+                { ok: false, error: "Forbidden: cannot modify another company's interview." },
+                { status: 403 }
+              );
+            }
+          } else if (actor.role === "admin" && !isDemoActor) {
             return NextResponse.json(
-              { ok: false, error: "Forbidden: cannot modify another company's interview." },
+              { ok: false, error: "Forbidden: interview references an inaccessible or missing job posting." },
               { status: 403 }
             );
           }
@@ -889,8 +1011,9 @@ export async function POST(req: NextRequest) {
         const interviewCandidate = db.students.find((s) => s.id === interview.candidateId);
         if (
           !interviewCandidate ||
+          (actor.role === "admin" && !canAccessStudentRecord(actor, interviewCandidate, db)) ||
           !isDiscoverableCandidate(interviewCandidate, {
-            includeDemo: Boolean(actor.isDemo || actor.email.toLowerCase().endsWith("@phoenix.demo")),
+            includeDemo: isDemoActor,
             accounts: db.accounts,
           })
         ) {
@@ -962,10 +1085,23 @@ export async function POST(req: NextRequest) {
       case "create_custom_project": {
         const roleErr = requireRole(actor, ["admin", "teacher"]);
         if (roleErr) return roleErr;
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+        const isDemoActor = Boolean(
+          actor.isDemo ||
+            actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+            actorAccount?.isDemo
+        );
         const normalizedProject: Omit<ProjectDefinition, "id"> = {
           ...op.project,
           stageId: op.project.stageId as AcademicStageId,
           domain: op.project.domain as DomainName,
+          ...(isDemoActor
+            ? {}
+            : {
+                institution: actorAccount?.institution,
+                institutionId: actorAccount?.institutionId,
+                isGlobalCatalog: false,
+              }),
         };
         nextDb = PhoenixRepository.createCustomProject(db, normalizedProject);
         nextDb = appendAuditLog(nextDb, {
@@ -989,6 +1125,7 @@ export async function POST(req: NextRequest) {
         const safeStudent: Omit<StudentProfile, "id"> = {
           ...op.student,
           institution: authoritativeInstitution,
+          institutionId: !actor.isDemo ? actorAccount?.institutionId : undefined,
           stageId: op.student.stageId as AcademicStageId,
           interests: op.student.interests.map((i) => ({
             ...i,
@@ -1031,6 +1168,38 @@ export async function POST(req: NextRequest) {
             : db.teachers.find((t) => t.id === op.teacherId);
         if (!teacher) {
           return NextResponse.json({ ok: false, error: "Teacher not found." }, { status: 404 });
+        }
+
+        const actorAccount = db.accounts.find((a) => a.id === actor.accountId);
+        const isDemoActor = Boolean(
+          actor.isDemo ||
+            actor.email.toLowerCase().endsWith("@phoenix.demo") ||
+            actorAccount?.isDemo
+        );
+        if (!isDemoActor) {
+          if (!isSameTenantInstitution(teacher, student)) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: "Forbidden: cannot send messages across different institutions.",
+              },
+              { status: 403 }
+            );
+          }
+          const teacherLinkedToStudent =
+            student.teacherIds.includes(teacher.id) ||
+            db.studentProjects.some(
+              (sp) => sp.studentId === student.id && sp.assignedByTeacherId === teacher.id
+            );
+          if (actor.role === "parent" && !teacherLinkedToStudent) {
+            return NextResponse.json(
+              {
+                ok: false,
+                error: "Forbidden: teacher is not assigned to the linked student.",
+              },
+              { status: 403 }
+            );
+          }
         }
 
         const parent =
@@ -1114,6 +1283,24 @@ export async function POST(req: NextRequest) {
       case "mark_parent_teacher_message_read": {
         const roleErr = requireRole(actor, ["parent", "teacher", "admin"]);
         if (roleErr) return roleErr;
+        const targetMsg = (db.parentTeacherMessages ?? []).find(
+          (m) => m.id === op.messageId
+        );
+        if (!targetMsg) {
+          return NextResponse.json({ ok: false, error: "Message not found." }, { status: 404 });
+        }
+        const msgStudent = db.students.find((s) => s.id === targetMsg.studentId);
+        const authorized =
+          (actor.role === "parent" && targetMsg.parentId === actor.linkedProfileId) ||
+          (actor.role === "teacher" && targetMsg.teacherId === actor.linkedProfileId) ||
+          (actor.role === "admin" &&
+            Boolean(msgStudent && canAccessStudentRecord(actor, msgStudent, db)));
+        if (!authorized) {
+          return NextResponse.json(
+            { ok: false, error: "Forbidden: cannot update another tenant or user's message." },
+            { status: 403 }
+          );
+        }
         nextDb = {
           ...db,
           parentTeacherMessages: (db.parentTeacherMessages ?? []).map((m) => {
@@ -1123,6 +1310,9 @@ export async function POST(req: NextRequest) {
             }
             if (actor.role === "teacher" && m.teacherId === actor.linkedProfileId) {
               return { ...m, readByTeacher: true };
+            }
+            if (actor.role === "admin") {
+              return { ...m, readByTeacher: true, readByParent: true };
             }
             return m;
           }),
