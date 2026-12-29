@@ -16,7 +16,7 @@ import {
   Users,
 } from "lucide-react";
 import { usePhoenix } from "@/context/PhoenixContext";
-import { AcademicStageId, UserRole } from "@/types/phoenix";
+import { AcademicStageId } from "@/types/phoenix";
 
 const registerSchema = z
   .object({
