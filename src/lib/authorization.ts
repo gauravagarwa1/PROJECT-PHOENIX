@@ -87,6 +87,19 @@ export async function requireAuthenticatedActor(
       };
     }
 
+    if (!account.isDemo && account.emailVerified === false) {
+      return {
+        ok: false,
+        response: NextResponse.json(
+          {
+            ok: false,
+            error: "Email verification is required before accessing this account.",
+          },
+          { status: 403 }
+        ),
+      };
+    }
+
     if ((payload.gen ?? 0) !== (account.sessionGeneration ?? 0)) {
       return {
         ok: false,

@@ -20,8 +20,9 @@ export async function POST(req: NextRequest) {
     }
     const email = parsed.data.email.toLowerCase();
     const ip = extractClientIp(req);
+    const ipKey = ip === "untrusted-proxy" ? `verify:proxy:${email}` : `verify:ip:${ip}`;
     const [ipLimit, emailLimit] = await Promise.all([
-      checkAndRecordDistributedRateLimit("email_verification", `verify:ip:${ip}`, { maxAttempts: 5, consume: true }),
+      checkAndRecordDistributedRateLimit("email_verification", ipKey, { maxAttempts: 5, consume: true }),
       checkAndRecordDistributedRateLimit("email_verification", `verify:email:${email}`, { maxAttempts: 3, consume: true }),
     ]);
     if (!ipLimit.allowed || !emailLimit.allowed) {

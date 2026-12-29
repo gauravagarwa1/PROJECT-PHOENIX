@@ -715,13 +715,23 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     expect(newStudent?.badges).toEqual([]);
     expect(newStudent?.timeline).toEqual([]);
     expect(newStudent?.bio).toBe("");
-    expect(registeredDb.teachers).toEqual([]);
-    expect(registeredDb.counsellors).toEqual([]);
-    expect(registeredDb.studentProjects).toEqual([]);
-    expect(registeredDb.notifications).toEqual([]);
+    // Registration must preserve baseline seeded records without polluting or duplicating them
+    expect(registeredDb.teachers).toEqual(baselineDb.teachers);
+    expect(registeredDb.counsellors).toEqual(baselineDb.counsellors);
+    expect(registeredDb.studentProjects).toEqual(baselineDb.studentProjects);
+    expect(registeredDb.notifications).toEqual(baselineDb.notifications);
     const pendingAccount = registeredDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
     expect(pendingAccount?.isActive).toBe(true);
     expect(pendingAccount?.emailVerified).toBe(false);
+
+    // Wrong password against an unverified account must return 401 (never leak unverified state without password)
+    const wrongPassPendingLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "WrongPassword9" },
+      })
+    );
+    expect(wrongPassPendingLogin.status).toBe(401);
 
     const pendingLogin = await loginPost(
       makeRequest("http://localhost/api/auth/login", {
@@ -730,6 +740,7 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
       })
     );
     expect(pendingLogin.status).toBe(403);
+    expect(pendingLogin.headers.get("set-cookie")).toBeNull();
     const pendingLoginJson = await pendingLogin.json() as { error: string };
     expect(pendingLoginJson.error).toContain("verify your email");
 
@@ -748,6 +759,31 @@ describe("Phase 1 Security — Route Auth, Account Status, RBAC & Recruiter Rest
     const verifiedAccount = verifiedDb.accounts.find((account) => account.email === "cleanslate.student@academy.edu");
     expect(verifiedAccount?.isActive).toBe(true);
     expect(verifiedAccount?.emailVerified).toBe(true);
+
+    // Once verified, student login succeeds and receives a clean zero-data scoped database
+    const verifiedLogin = await loginPost(
+      makeRequest("http://localhost/api/auth/login", {
+        method: "POST",
+        body: { email: "cleanslate.student@academy.edu", password: "Password123" },
+      })
+    );
+    expect(verifiedLogin.status).toBe(200);
+    const verifiedLoginJson = (await verifiedLogin.json()) as {
+      ok: boolean;
+      db: {
+        students: Array<{ id: string; overallProgress: number }>;
+        teachers: unknown[];
+        counsellors: unknown[];
+        studentProjects: unknown[];
+        notifications: unknown[];
+      };
+    };
+    expect(verifiedLoginJson.db.students.map((s) => s.id)).toEqual([newStudent!.id]);
+    expect(verifiedLoginJson.db.students[0]?.overallProgress).toBe(0);
+    expect(verifiedLoginJson.db.teachers).toEqual([]);
+    expect(verifiedLoginJson.db.counsellors).toEqual([]);
+    expect(verifiedLoginJson.db.studentProjects).toEqual([]);
+    expect(verifiedLoginJson.db.notifications).toEqual([]);
 
     const replayRes = await verifyEmailPost(
       makeRequest("http://localhost/api/auth/verify-email", {

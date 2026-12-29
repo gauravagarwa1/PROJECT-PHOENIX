@@ -95,6 +95,7 @@ export async function POST(req: NextRequest) {
       const demoAcc = db.accounts.find(
         (a) =>
           a.role === targetRole &&
+          a.isActive !== false &&
           (a.isDemo || a.email.endsWith("@phoenix.demo"))
       );
       if (!demoAcc) {
@@ -215,19 +216,7 @@ export async function POST(req: NextRequest) {
             demoMode && isDemoAccountRecord && account.password && account.password === password
           ));
 
-    if (!account || account.isActive === false || !valid) {
-      if (account && account.emailVerified === false) {
-        return NextResponse.json(
-          { ok: false, error: "Please verify your email address before signing in. Check your inbox for the verification link." },
-          { status: 403 }
-        );
-      }
-      if (account && account.isActive === false) {
-        return NextResponse.json(
-          { ok: false, error: "This account has been deactivated." },
-          { status: 403 }
-        );
-      }
+    if (!account || !valid) {
       recordFailedLogin(ipRateKey, 5);
       recordFailedLogin(acctRateKey, 10);
       await Promise.all([
@@ -271,6 +260,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json(
         { ok: false, error: "Invalid email or password." },
         { status: 401 }
+      );
+    }
+
+    if (account.isActive === false) {
+      return NextResponse.json(
+        { ok: false, error: "This account has been deactivated." },
+        { status: 403 }
+      );
+    }
+
+    if (!account.isDemo && account.emailVerified === false) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            "Please verify your email address before signing in. Check your inbox for the verification link.",
+        },
+        { status: 403 }
       );
     }
 

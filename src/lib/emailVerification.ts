@@ -63,7 +63,7 @@ export async function sendEmailVerificationEmail(
           `Verify your email address within 30 minutes: ${verificationUrl}`,
           "",
           "If you did not create this account, you can ignore this email.",
-        ].join("\\n"),
+        ].join("\n"),
       }),
     });
     if (!response.ok) {

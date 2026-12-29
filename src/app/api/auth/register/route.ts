@@ -135,35 +135,6 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Protect administrator registration: require invite code always in production,
-    // and enforce matching whenever PHOENIX_ADMIN_INVITE_CODE is configured.
-    if (input.role === "admin") {
-      const configuredCode = process.env.PHOENIX_ADMIN_INVITE_CODE?.trim() ?? "";
-      if (process.env.NODE_ENV === "production" && !configuredCode) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              "Self-registration for institution administrators is disabled unless PHOENIX_ADMIN_INVITE_CODE is configured.",
-          },
-          { status: 403 }
-        );
-      }
-      if (configuredCode) {
-        const providedBuf = Buffer.from(input.adminInviteCode?.trim() ?? "");
-        const expectedBuf = Buffer.from(configuredCode);
-        const matches =
-          providedBuf.length === expectedBuf.length &&
-          crypto.timingSafeEqual(providedBuf, expectedBuf);
-        if (!matches) {
-          return NextResponse.json(
-            { ok: false, error: "Valid administrator invite code is required." },
-            { status: 403 }
-          );
-        }
-      }
-    }
-
     const emailProviderConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
     if (process.env.NODE_ENV === "production" && !emailProviderConfigured) {
       return NextResponse.json(
@@ -231,21 +202,6 @@ export async function POST(req: NextRequest) {
       };
       void interestDomain;
       nextDb.students = [newStudent, ...db.students];
-    } else if (input.role === "teacher") {
-      linkedProfileId = `tea-${idSuffix}`;
-      title = `Faculty Mentor · ${institution}`;
-      nextDb.teachers = [
-        {
-          id: linkedProfileId,
-          name: input.name.trim(),
-          email: emailNorm,
-          department: "Interdisciplinary Projects",
-          classesHandled: [],
-          institution,
-          bio: "",
-        },
-        ...db.teachers,
-      ];
     } else if (input.role === "parent") {
       // Require BOTH child's registered student email AND a valid single-use Guardian Invite Code
       const childEmail = input.childEmail?.trim().toLowerCase();
@@ -315,41 +271,6 @@ export async function POST(req: NextRequest) {
         },
         ...db.parents,
       ];
-    } else if (input.role === "counsellor") {
-      linkedProfileId = `cou-${idSuffix}`;
-      title = "Career & Academic Counsellor";
-      nextDb.counsellors = [
-        {
-          id: linkedProfileId,
-          name: input.name.trim(),
-          email: emailNorm,
-          specialization: "Evidence-Based Stream & Career Guidance",
-          institution,
-        },
-        ...db.counsellors,
-      ];
-    } else if (input.role === "admin") {
-      linkedProfileId = `adm-${idSuffix}`;
-      title = `Institution Administrator · ${institution}`;
-    } else if (input.role === "recruiter") {
-      linkedProfileId = `rec-${idSuffix}`;
-      const compName = input.companyName?.trim() || institution;
-      institution = compName;
-      title = `Talent Lead · ${compName}`;
-      if (!db.companies.some((c) => c.name.toLowerCase() === compName.toLowerCase())) {
-        nextDb.companies = [
-          {
-            id: `comp-${idSuffix}`,
-            name: compName,
-            industry: input.industry?.trim() || "Technology & Services",
-            location,
-            tagline: "Hiring verified graduates on Project Phoenix.",
-            description: `${compName} discovers consenting graduation candidates through verified project evidence.`,
-            verifiedPartner: true,
-          },
-          ...db.companies,
-        ];
-      }
     }
 
     const { rawToken: verificationToken, tokenHash: verificationTokenHash } =
@@ -395,7 +316,7 @@ export async function POST(req: NextRequest) {
       metadata: { linkedProfileId, role: newAccount.role },
     });
 
-    const saved = await writeServerDb(auditedDb, {
+    await writeServerDb(auditedDb, {
       expectedRevision: db.revision,
       strictAudit: true,
     });
