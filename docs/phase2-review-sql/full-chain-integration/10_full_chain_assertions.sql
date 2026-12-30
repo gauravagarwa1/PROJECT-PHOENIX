@@ -77,6 +77,35 @@ DECLARE
   v_constraint_rejected boolean := false;
 BEGIN
   SET LOCAL ROLE service_role;
+  -- Verify EVERY canonical application rate-limit scope succeeds and invalid scope triggers check_violation (23514)
+  DECLARE
+    v_scope text;
+    v_valid_scopes CONSTANT text[] := ARRAY[
+      'login', 'forgot_password', 'reset_password', 'guardian_invite', 'verification', 'api'
+    ];
+    v_email_verification_rejected boolean := false;
+  BEGIN
+    FOREACH v_scope IN ARRAY v_valid_scopes LOOP
+      SELECT * INTO v_rl FROM public.check_and_record_rate_limit('fullchain-scope-' || v_scope, v_scope, 2, 300, 300);
+      IF NOT v_rl.allowed OR v_rl.attempt_count <> 1 THEN
+        RAISE EXCEPTION '5-arg check_and_record_rate_limit failed for scope %', v_scope;
+      END IF;
+      IF (SELECT scope FROM public.login_rate_limits WHERE bucket_key = 'fullchain-scope-' || v_scope) <> v_scope THEN
+        RAISE EXCEPTION 'login_rate_limits scope mismatch for %', v_scope;
+      END IF;
+      PERFORM public.reset_rate_limit_bucket('fullchain-scope-' || v_scope);
+    END LOOP;
+
+    BEGIN
+      PERFORM * FROM public.check_and_record_rate_limit('fullchain-bad-email-verif', 'email_verification', 2, 300, 300);
+    EXCEPTION WHEN check_violation THEN
+      v_email_verification_rejected := true;
+    END;
+    IF NOT v_email_verification_rejected THEN
+      RAISE EXCEPTION 'Expected unaligned scope email_verification to trigger SQL check_violation';
+    END IF;
+  END;
+
   SELECT * INTO v_rl FROM public.check_and_record_rate_limit('fullchain-smoke-rl', 'forgot_password', 2, 300, 300);
   IF NOT v_rl.allowed OR v_rl.attempt_count <> 1 THEN
     RAISE EXCEPTION '5-arg check_and_record_rate_limit failed on attempt 1';

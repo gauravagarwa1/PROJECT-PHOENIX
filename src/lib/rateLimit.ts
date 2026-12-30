@@ -9,14 +9,22 @@ export class RateLimitUnavailableError extends Error {
   }
 }
 
-export type RateLimitScope =
-  | "login"
-  | "forgot_password"
-  | "reset_password"
-  | "guardian_invite"
-  | "verification"
-  | "email_verification"
-  | "api";
+export const RATE_LIMIT_SCOPES = [
+  "login",
+  "forgot_password",
+  "reset_password",
+  "guardian_invite",
+  "verification",
+  "api",
+] as const;
+
+export type RateLimitScope = (typeof RATE_LIMIT_SCOPES)[number];
+
+const VALID_RATE_LIMIT_SCOPE_SET = new Set<string>(RATE_LIMIT_SCOPES);
+
+export function isValidRateLimitScope(scope: string): scope is RateLimitScope {
+  return VALID_RATE_LIMIT_SCOPE_SET.has(scope);
+}
 
 interface RateLimitBucket {
   failures: number[];
@@ -152,6 +160,10 @@ export async function checkAndRecordDistributedRateLimit(
   retryAfterSeconds: number;
   backend: "postgres-rpc" | "memory";
 }> {
+  if (!isValidRateLimitScope(scope)) {
+    throw new RateLimitUnavailableError(`Unsupported distributed rate-limit scope '${String(scope)}'.`);
+  }
+
   const maxAttempts = options?.maxAttempts ?? MAX_ATTEMPTS;
   const windowSeconds = options?.windowSeconds ?? WINDOW_SECONDS;
   const blockSeconds = options?.blockSeconds ?? BLOCK_DURATION_SECONDS;
@@ -241,6 +253,9 @@ export async function clearDistributedRateLimitBuckets(
   scope: RateLimitScope,
   rawKeys: string[]
 ): Promise<void> {
+  if (!isValidRateLimitScope(scope)) {
+    throw new RateLimitUnavailableError(`Unsupported distributed rate-limit scope '${String(scope)}'.`);
+  }
   for (const key of rawKeys) {
     clearFailedLogins(`${scope}:${key.trim().toLowerCase()}`);
   }
