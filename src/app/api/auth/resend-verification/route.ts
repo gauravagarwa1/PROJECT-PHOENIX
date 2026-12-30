@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
+import { validateOutboundEmailDispatch, validateResendApiKey } from "@/lib/emailSafety";
 import { issueEmailVerification, sendEmailVerificationEmail } from "@/lib/emailVerification";
+import { resolveRequestOrigin } from "@/lib/passwordReset";
 import { checkAndRecordDistributedRateLimit, extractClientIp, RateLimitUnavailableError } from "@/lib/rateLimit";
 import { DatabaseConfigurationError, DatabasePersistenceError, mutateServerDbWithConcurrency, RevisionConflictError } from "@/lib/serverDb";
 
@@ -30,8 +32,28 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: `Too many verification requests. Try again in ${Math.ceil(retry / 60)} minute(s).` }, { status: 429 });
     }
 
-    if (!process.env.RESEND_API_KEY?.trim() && process.env.NODE_ENV === "production") {
+    const emailProviderConfigured = validateResendApiKey().valid;
+    if (!emailProviderConfigured && process.env.NODE_ENV === "production") {
       return NextResponse.json({ ok: false, error: "Email verification delivery is temporarily unavailable." }, { status: 503 });
+    }
+    if (emailProviderConfigured) {
+      const dispatchCheck = validateOutboundEmailDispatch(email);
+      if (!dispatchCheck.allowed) {
+        if (dispatchCheck.code === "RECIPIENT_NOT_ALLOWED") {
+          return NextResponse.json({ ok: true, message: "If the account requires verification, a new link will be sent." });
+        }
+        return NextResponse.json({ ok: false, error: dispatchCheck.error }, { status: 503 });
+      }
+    }
+
+    let origin: string;
+    try {
+      origin = resolveRequestOrigin(req);
+    } catch (originErr) {
+      return NextResponse.json(
+        { ok: false, error: originErr instanceof Error ? originErr.message : "Invalid staging application origin." },
+        { status: 503 }
+      );
     }
 
     const issued = await mutateServerDbWithConcurrency((db) => {
@@ -47,9 +69,8 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, message: "If the account requires verification, a new link will be sent." });
     }
 
-    const origin = (process.env.NEXT_PUBLIC_APP_URL?.trim() || req.nextUrl.origin).replace(/\/+$/, "");
     const verificationUrl = `${origin}/verify-email?token=${issued.result.rawToken}`;
-    if (process.env.RESEND_API_KEY?.trim()) {
+    if (emailProviderConfigured) {
       const delivery = await sendEmailVerificationEmail(email, issued.result.accountName, verificationUrl);
       if (!delivery.sent) {
         return NextResponse.json({ ok: false, error: "Unable to send the verification email right now." }, { status: 502 });
@@ -58,7 +79,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       message: "If the account requires verification, a new link will be sent.",
-      ...(process.env.NODE_ENV !== "production" && !process.env.RESEND_API_KEY?.trim()
+      ...(process.env.NODE_ENV !== "production" && !emailProviderConfigured
         ? { developmentVerificationUrl: verificationUrl }
         : {}),
     });

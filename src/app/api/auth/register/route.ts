@@ -8,7 +8,9 @@ import {
 } from "@/lib/auth";
 import { appendAuditLog } from "@/lib/authorization";
 import { hashGuardianInviteCode } from "@/lib/guardianInvite";
+import { validateOutboundEmailDispatch, validateResendApiKey } from "@/lib/emailSafety";
 import { generateEmailVerificationToken, sendEmailVerificationEmail, EMAIL_VERIFICATION_TTL_MS } from "@/lib/emailVerification";
+import { resolveRequestOrigin } from "@/lib/passwordReset";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
@@ -135,10 +137,35 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const emailProviderConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    const emailProviderConfigured = validateResendApiKey().valid;
     if (process.env.NODE_ENV === "production" && !emailProviderConfigured) {
       return NextResponse.json(
         { ok: false, error: "Email verification is not configured. Please try again later." },
+        { status: 503 }
+      );
+    }
+    if (emailProviderConfigured) {
+      const dispatchCheck = validateOutboundEmailDispatch(emailNorm);
+      if (!dispatchCheck.allowed) {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              dispatchCheck.code === "RECIPIENT_NOT_ALLOWED"
+                ? "Email verification is not available for this address in the staging environment."
+                : dispatchCheck.error,
+          },
+          { status: 503 }
+        );
+      }
+    }
+
+    let requestOrigin: string;
+    try {
+      requestOrigin = resolveRequestOrigin(req);
+    } catch (originErr) {
+      return NextResponse.json(
+        { ok: false, error: originErr instanceof Error ? originErr.message : "Invalid staging application origin." },
         { status: 503 }
       );
     }
@@ -321,7 +348,7 @@ export async function POST(req: NextRequest) {
       strictAudit: true,
     });
 
-    const verificationUrl = (process.env.NEXT_PUBLIC_APP_URL?.trim() || req.nextUrl.origin).replace(/\/+$/, "") + "/verify-email?token=" + verificationToken;
+    const verificationUrl = `${requestOrigin}/verify-email?token=${verificationToken}`;
     if (emailProviderConfigured) {
       const delivery = await sendEmailVerificationEmail(emailNorm, newAccount.name, verificationUrl);
       if (!delivery.sent) {

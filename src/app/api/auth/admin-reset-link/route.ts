@@ -6,6 +6,7 @@ import {
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
+import { validateOutboundEmailDispatch, validateResendApiKey } from "@/lib/emailSafety";
 import {
   issuePasswordResetForAccount,
   resolveRequestOrigin,
@@ -126,7 +127,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  if (!process.env.RESEND_API_KEY?.trim()) {
+  if (!validateResendApiKey().valid) {
     return NextResponse.json(
       {
         ok: false,
@@ -137,8 +138,31 @@ export async function POST(req: NextRequest) {
     );
   }
 
+  const dispatchCheck = validateOutboundEmailDispatch(targetAccount.email);
+  if (!dispatchCheck.allowed) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          dispatchCheck.code === "RECIPIENT_NOT_ALLOWED"
+            ? "Email delivery is not allowed for this recipient in the staging environment."
+            : dispatchCheck.error,
+      },
+      { status: dispatchCheck.code === "RECIPIENT_NOT_ALLOWED" ? 403 : 503 }
+    );
+  }
+
+  let origin: string;
+  try {
+    origin = resolveRequestOrigin(req);
+  } catch (originErr) {
+    return NextResponse.json(
+      { ok: false, error: originErr instanceof Error ? originErr.message : "Invalid staging application origin." },
+      { status: 503 }
+    );
+  }
+
   const issued = issuePasswordResetForAccount(db, targetAccount, "email");
-  const origin = resolveRequestOrigin(req);
   const resetUrl = `${origin}/reset-password?token=${issued.rawToken}`;
 
   const emailRes = await sendPasswordResetEmail(

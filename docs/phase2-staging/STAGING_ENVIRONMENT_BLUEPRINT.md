@@ -29,18 +29,53 @@
 | `PHOENIX_ADMIN_INVITE_CODE` | **Server-Only** | Staging-specific invite code | Required when registering non-demo admins in `NODE_ENV=production` builds. |
 | `PHOENIX_ENABLE_DEMO_SHOWCASE` | **Server-Only** | `"false"` during security rehearsal | Prevents quickDemoRole / demo account bypass testing ambiguity. |
 | `PHOENIX_ALLOW_EPHEMERAL_STORAGE` | **Server-Only** | `"false"` | Guarantees missing DB creds fail HTTP `503` instead of silent `/tmp` fallback. |
-| `PHOENIX_ENV` | **Runner Guard (Server/CLI)** | `"staging"` | Required by `staging-env-guard.ts`. |
-| `PHOENIX_STAGING_PROJECT_REF` | **Runner Guard (Server/CLI)** | `"<STAGING_PROJECT_REF>"` | Explicit allowlist; blocks `fiqfszrqwyjngkolcdoy` unconditionally. |
+| `PHOENIX_ENV` | **Runner Guard (Server/CLI)** | `"staging"` | Enables restricted email & migration staging guards. Must never be `"production"` on Vercel Preview. |
+| `PHOENIX_STAGING_PROJECT_REF` | **Runner Guard (Server/CLI)** | `"efuunjsqzjmkhpvtjjhh"` *(staging ref)* | Explicit allowlist; blocks `fiqfszrqwyjngkolcdoy` unconditionally. |
 | `PHOENIX_CONFIRM_STAGING_MUTATION` | **Runner Mutation Gate** | `"I_UNDERSTAND_THIS_MUTATES_STAGING_ONLY"` | Required alongside `--confirm-staging` for `--apply`, outbox drain, and `--commit`. |
-| `RESEND_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY` | **Server-Only** | Unset or sandbox keys | Keep unset during DB rehearsal to avoid sending external emails or burning prod AI quota. |
+| `RESEND_API_KEY` | **Server-Only** | Separate staging Resend key (`re_...`, never production key) | Configured **manually by owner** in Vercel Preview / `.env.staging`. Never prefix with `NEXT_PUBLIC_`. |
+| `EMAIL_FROM` | **Server-Only** | `"Project Phoenix Staging <staging-noreply@your-verified-domain.com>"` | Explicit verified staging sender domain required in `staging` / Vercel Preview; `onboarding@resend.dev` & production domains are rejected. |
+| `PHOENIX_STAGING_EMAIL_ALLOWLIST` | **Server-Only** | Comma-separated exact QA email addresses | Fail-closed when unset/empty/malformed in `PHOENIX_ENV=staging` or `VERCEL_ENV=preview`. |
+| `PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST` | **Server-Only** | Optional comma-separated exact domains | Matches exact recipient domain only (never subdomains). |
+| `GEMINI_API_KEY` / `OPENAI_API_KEY` | **Server-Only** | Unset or staging-only quota keys | Keep unset during DB rehearsal to avoid burning prod AI quota. |
 
 ---
 
-## 2. Staging Architecture & Isolation
+## 2. Staging Architecture & Vercel Preview Isolation
 
-- **[Recommendation]** Provision a dedicated Supabase project (`project-phoenix-staging`) rather than sharing schemas with `fiqfszrqwyjngkolcdoy`. If a Supabase Branching workflow is unavailable on the current plan, a second separate Supabase project provides hard database, auth, storage, network, and billing isolation.
-- **[Recommendation]** Deploy the staging Next.js preview exclusively from a dedicated staging Vercel Preview Environment (`phoenix-improvement` branch) with branch-scoped environment variables (`Preview` scope only, never `Production`).
-- **[Verified]** All production client requests, webhooks, Vercel Production env vars, and `fiqfszrqwyjngkolcdoy` databases remain completely untouched.
+- **[Verified Supabase Separation]** Staging Supabase project `efuunjsqzjmkhpvtjjhh` (`project-phoenix-staging`, `ap-south-1`, PostgreSQL `17.12`) is strictly isolated from production `fiqfszrqwyjngkolcdoy`.
+- **[Verified Vercel Git Branch Mapping (`prj_qQyMn9XJROsEpReeZTU3rspCnXZ3`)]**
+  - `main` deploys to **Vercel Production** (`phoenix-origin.vercel.app`), which holds all production Supabase variables and production `PHOENIX_AUTH_SECRET` — **leave 100% untouched**.
+  - `phoenix-improvement` deploys strictly as a **Vercel Preview** deployment (`target: null`, branch alias `https://project-phoenix-git-phoenix-improvement-gauravagarwal13252-3327.vercel.app`) with Vercel SSO Deployment Protection enabled (`all_except_custom_domains`).
+  - Vercel Preview currently configures only `PHOENIX_ALLOW_EPHEMERAL_STORAGE="false"` and `NEXT_PUBLIC_ENABLE_DEMO_AUTH="false"`. Zero Supabase secrets or Resend keys have been provisioned on Preview yet.
+- **[Required Manual Configuration by Project Owner (Vercel Preview Scope ONLY)]**
+  Configure the following in **Vercel -> Project Settings -> Environment Variables -> Preview** (optionally scoped to branch `phoenix-improvement`; **NEVER modify Production**):
+  1. `NEXT_PUBLIC_SUPABASE_URL` = `https://efuunjsqzjmkhpvtjjhh.supabase.co`
+  2. `NEXT_PUBLIC_SUPABASE_ANON_KEY` = staging publishable key (`sb_publishable_...` from `efuunjsqzjmkhpvtjjhh`)
+  3. `SUPABASE_URL` = `https://efuunjsqzjmkhpvtjjhh.supabase.co`
+  4. `SUPABASE_SERVICE_ROLE_KEY` = staging secret key (`sb_secret_...` from `efuunjsqzjmkhpvtjjhh`)
+  5. `PHOENIX_AUTH_SECRET` = freshly generated staging-only random 64-hex string (distinct from Production)
+  6. `PHOENIX_ENV` = `staging`
+  7. `NEXT_PUBLIC_APP_URL` = `https://project-phoenix-git-phoenix-improvement-gauravagarwal13252-3327.vercel.app`
+  8. `RESEND_API_KEY` = staging-only Resend API key (do not reuse production Resend key)
+  9. `EMAIL_FROM` = verified staging sender domain (e.g., `"Project Phoenix Staging <staging-noreply@your-verified-staging-domain>"`)
+  10. `PHOENIX_STAGING_EMAIL_ALLOWLIST` and/or `PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST` = approved QA inbox addresses / domains
+  11. Retain `PHOENIX_ALLOW_EPHEMERAL_STORAGE="false"`, `PHOENIX_ENABLE_DEMO_SHOWCASE="false"`, `NEXT_PUBLIC_ENABLE_DEMO_AUTH="false"`, and `ALLOW_DEMO_RESET="false"`.
+
+### Resend Domain Setup, Fail-Closed Email Guard, Testing & Troubleshooting
+
+- **Resend Setup (Manual Owner Steps):**
+  1. Create a staging-scoped Resend API key (restricted to sending on your staging subdomain/domain).
+  2. Verify a dedicated staging sender domain or subdomain (e.g. `staging.yourdomain.com`) in Resend by publishing its DNS `SPF`, `DKIM`, and `DMARC` records.
+  3. Set `EMAIL_FROM` to that verified address — [src/lib/emailSafety.ts](../../src/lib/emailSafety.ts) automatically rejects missing `EMAIL_FROM`, Resend's sandbox `onboarding@resend.dev` / `*.resend.dev`, placeholder domains, header CRLF characters, and any production sender domain (`PHOENIX_PRODUCTION_EMAIL_DOMAIN` / `phoenix-origin.vercel.app`).
+  4. Populate `PHOENIX_STAGING_EMAIL_ALLOWLIST` (exact QA addresses) and/or `PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST` (exact domains). Leaving both empty in `PHOENIX_ENV=staging` or `VERCEL_ENV=preview` **fails closed** and blocks all outbound emails before invoking `fetch("https://api.resend.com/emails", ...)`.
+- **Route Enforcement & Anti-Enumeration Guarantees:**
+  - `sendEmailVerificationEmail()` and `sendPasswordResetEmail()` both call `validateOutboundEmailDispatch()` and scrub tokens/keys via `redactEmailLogSecrets()` on transport failures.
+  - `/api/auth/register` and `/api/auth/admin-reset-link` validate recipient allowlist, sender config, and staging origin before persisting accounts/tokens.
+  - `/api/auth/resend-verification` and `/api/auth/forgot-password` return generic non-enumerating `200` responses without issuing or rotating tokens when an email target is outside the staging allowlist.
+- **Testing & Troubleshooting:**
+  - Run automated mocked email safety & Preview isolation verification offline via `npm test` ([src/__tests__/emailSafety.test.ts](../../src/__tests__/emailSafety.test.ts)) — zero live emails dispatched.
+  - *Troubleshooting `503` on registration / forgot-password in Preview:* confirm `RESEND_API_KEY`, verified `EMAIL_FROM`, HTTPS non-production `NEXT_PUBLIC_APP_URL`, non-production Supabase URLs, and a valid entry in `PHOENIX_STAGING_EMAIL_ALLOWLIST` / `PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST` (wildcards `*` and blank trailing commas fail closed intentionally).
+  - *Troubleshooting silent `200` on forgot-password / resend in Preview:* check whether the test email belongs to the active QA allowlist; non-allowlisted recipients intentionally trigger non-enumerating `200` responses without contacting Resend.
 
 ---
 

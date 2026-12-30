@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import { DemoAccount, PhoenixDatabase } from "@/types/phoenix";
+import {
+  redactEmailLogSecrets,
+  validateOutboundEmailDispatch,
+} from "./emailSafety";
 
 export const EMAIL_VERIFICATION_TTL_MS = 30 * 60 * 1000;
 
@@ -42,19 +46,24 @@ export async function sendEmailVerificationEmail(
   recipientName: string,
   verificationUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (!apiKey) return { sent: false, configured: false };
-  const from = process.env.EMAIL_FROM?.trim() || "Project Phoenix <onboarding@resend.dev>";
+  const check = validateOutboundEmailDispatch(toEmail);
+  if (!check.allowed) {
+    return {
+      sent: false,
+      configured: check.configured,
+      ...(check.configured ? { error: check.error } : {}),
+    };
+  }
   try {
     const response = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${check.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from,
-        to: [toEmail],
+        from: check.from,
+        to: [check.recipient],
         subject: "Verify your Project Phoenix email address",
         text: [
           `Hi ${recipientName},`,
@@ -67,14 +76,19 @@ export async function sendEmailVerificationEmail(
       }),
     });
     if (!response.ok) {
-      return { sent: false, configured: true, error: `Email provider returned HTTP ${response.status}` };
+      return {
+        sent: false,
+        configured: true,
+        error: `Email provider returned HTTP ${response.status}`,
+      };
     }
     return { sent: true, configured: true };
   } catch (error) {
+    const rawMsg = error instanceof Error ? error.message : "Email dispatch failed";
     return {
       sent: false,
       configured: true,
-      error: error instanceof Error ? error.message : "Email dispatch failed",
+      error: redactEmailLogSecrets(rawMsg, check.apiKey),
     };
   }
 }

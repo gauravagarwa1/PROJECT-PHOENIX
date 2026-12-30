@@ -4,12 +4,30 @@ import {
   PASSWORD_RESET_TTL_MS,
 } from "./auth";
 import { DemoAccount, PasswordResetRecord, PhoenixDatabase } from "@/types/phoenix";
+import {
+  isProductionOriginConflict,
+  isRestrictedEmailEnvironment,
+  redactEmailLogSecrets,
+  validateOutboundEmailDispatch,
+} from "./emailSafety";
 
 export function resolveRequestOrigin(req: NextRequest): string {
-  if (process.env.NEXT_PUBLIC_APP_URL?.trim()) {
-    return process.env.NEXT_PUBLIC_APP_URL.trim().replace(/\/+$/, "");
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    if (isRestrictedEmailEnvironment() && isProductionOriginConflict(configured)) {
+      throw new Error(
+        "Staging isolation violation: NEXT_PUBLIC_APP_URL cannot point to the production domain."
+      );
+    }
+    return configured.replace(/\/+$/, "");
   }
-  return req.nextUrl.origin;
+  const reqOrigin = req.nextUrl.origin;
+  if (isRestrictedEmailEnvironment() && isProductionOriginConflict(reqOrigin)) {
+    throw new Error(
+      "Staging isolation violation: request origin cannot target the production domain in staging/Preview."
+    );
+  }
+  return reqOrigin;
 }
 
 export function issuePasswordResetForAccount(
@@ -56,24 +74,25 @@ export async function sendPasswordResetEmail(
   recipientName: string,
   resetUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  if (!apiKey) {
-    return { sent: false, configured: false };
+  const check = validateOutboundEmailDispatch(toEmail);
+  if (!check.allowed) {
+    return {
+      sent: false,
+      configured: check.configured,
+      ...(check.configured ? { error: check.error } : {}),
+    };
   }
-
-  const from =
-    process.env.EMAIL_FROM?.trim() || "Project Phoenix <onboarding@resend.dev>";
 
   try {
     const res = await fetch("https://api.resend.com/emails", {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${check.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from,
-        to: [toEmail],
+        from: check.from,
+        to: [check.recipient],
         subject: "Reset your Project Phoenix password",
         text: [
           `Hi ${recipientName},`,
@@ -96,10 +115,11 @@ export async function sendPasswordResetEmail(
 
     return { sent: true, configured: true };
   } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : "Email dispatch failed";
     return {
       sent: false,
       configured: true,
-      error: err instanceof Error ? err.message : "Email dispatch failed",
+      error: redactEmailLogSecrets(rawMsg, check.apiKey),
     };
   }
 }

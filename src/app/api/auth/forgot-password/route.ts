@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { appendAuditLog } from "@/lib/authorization";
 import {
+  isEmailRecipientAllowed,
+  validateOutboundEmailDispatch,
+  validateResendApiKey,
+} from "@/lib/emailSafety";
+import {
   issuePasswordResetForAccount,
   resolveRequestOrigin,
   sendPasswordResetEmail,
@@ -76,13 +81,30 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const emailProviderConfigured = validateResendApiKey().valid;
+    const isProd = process.env.NODE_ENV === "production";
+
+    if (emailProviderConfigured) {
+      const preCheck = validateOutboundEmailDispatch(emailNorm);
+      if (!preCheck.allowed && preCheck.code !== "RECIPIENT_NOT_ALLOWED") {
+        return NextResponse.json({ ok: false, error: preCheck.error }, { status: 503 });
+      }
+    }
+
+    let origin: string;
+    try {
+      origin = resolveRequestOrigin(req);
+    } catch (originErr) {
+      return NextResponse.json(
+        { ok: false, error: originErr instanceof Error ? originErr.message : "Invalid staging application origin." },
+        { status: 503 }
+      );
+    }
+
     const db = await readServerDb();
     const account = db.accounts.find(
       (a) => a.email.toLowerCase() === emailNorm && a.isActive !== false
     );
-
-    const emailProviderConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
-    const isProd = process.env.NODE_ENV === "production";
 
     if (!account) {
       // Prevent account enumeration: return identical generic response
@@ -122,6 +144,15 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    if (emailProviderConfigured && !isEmailRecipientAllowed(account.email)) {
+      // Preserve identical non-enumerating response and avoid creating/persisting a reset token.
+      return NextResponse.json({
+        ok: true,
+        deliveryMode: "email",
+        message: "If an account exists for that email, a password reset link has been sent.",
+      });
+    }
+
     const deliveryMethod = emailProviderConfigured
       ? "email"
       : isProd
@@ -129,7 +160,6 @@ export async function POST(req: NextRequest) {
         : "dev_local";
 
     const issued = issuePasswordResetForAccount(db, account, deliveryMethod);
-    const origin = resolveRequestOrigin(req);
     const resetPath = `/reset-password?token=${issued.rawToken}`;
     const resetUrl = `${origin}${resetPath}`;
 

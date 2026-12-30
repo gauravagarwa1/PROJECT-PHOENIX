@@ -45,6 +45,8 @@ For Next.js staging runs, also generate fresh staging values for:
 - `PHOENIX_AUTH_SECRET`: run `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"` to create a new 64-character secret used **only** for staging.
 - `PHOENIX_ADMIN_INVITE_CODE`: any new staging-only passphrase for admin registration testing.
 
+- Before enabling `RESEND_API_KEY` on staging, review [`.env.staging.example`](../../.env.staging.example) and [`STAGING_ENVIRONMENT_BLUEPRINT.md`](./STAGING_ENVIRONMENT_BLUEPRINT.md#2-staging-architecture--vercel-preview-isolation) so verified sender domain (`EMAIL_FROM`), Vercel Preview isolation, and fail-closed `PHOENIX_STAGING_EMAIL_ALLOWLIST` are configured together.
+
 ### 7. Configure Authentication Redirect URLs for Staging Only
 1. In the left sidebar of `project-phoenix-staging`, go to **Authentication → URL Configuration**.
 2. Set **Site URL** to your staging preview URL (e.g., `https://<your-staging-vercel-preview-domain>`).
