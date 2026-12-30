@@ -35,11 +35,11 @@ export function isEmailRecipientAllowed(toEmail: string): boolean {
 
   const rawEmails = process.env.PHOENIX_STAGING_EMAIL_ALLOWLIST;
   const rawDomains = process.env.PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST;
-  const emails = rawEmails === undefined ? [] : parseAllowlist(rawEmails, EMAIL_PATTERN);
-  const domains = rawDomains === undefined ? [] : parseAllowlist(rawDomains, DOMAIN_PATTERN);
+  const emails = rawEmails?.trim() ? parseAllowlist(rawEmails, EMAIL_PATTERN) : [];
+  const domains = rawDomains?.trim() ? parseAllowlist(rawDomains, DOMAIN_PATTERN) : [];
 
-  // Any supplied but malformed allowlist invalidates the configuration.
-  if ((rawEmails !== undefined && emails === null) || (rawDomains !== undefined && domains === null)) {
+  // Any non-empty but malformed allowlist invalidates the configuration.
+  if ((Boolean(rawEmails?.trim()) && emails === null) || (Boolean(rawDomains?.trim()) && domains === null)) {
     return false;
   }
   const exactEmails = emails ?? [];
