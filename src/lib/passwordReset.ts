@@ -4,6 +4,7 @@ import {
   PASSWORD_RESET_TTL_MS,
 } from "./auth";
 import { DemoAccount, PasswordResetRecord, PhoenixDatabase } from "@/types/phoenix";
+import { isEmailRecipientAllowed } from "./emailSafety";
 
 export function resolveRequestOrigin(req: NextRequest): string {
   if (process.env.NEXT_PUBLIC_APP_URL?.trim()) {
@@ -56,6 +57,9 @@ export async function sendPasswordResetEmail(
   recipientName: string,
   resetUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
+  if (!isEmailRecipientAllowed(toEmail)) {
+    return { sent: false, configured: true, error: "Email recipient is not allowed in this environment." };
+  }
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) {
     return { sent: false, configured: false };
