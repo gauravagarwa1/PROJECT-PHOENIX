@@ -6,6 +6,7 @@ import {
   requireAuthenticatedActor,
   requireRole,
 } from "@/lib/authorization";
+import { isEmailRecipientAllowed } from "@/lib/emailSafety";
 import {
   issuePasswordResetForAccount,
   resolveRequestOrigin,
@@ -134,6 +135,13 @@ export async function POST(req: NextRequest) {
           "Email delivery (RESEND_API_KEY) is required to send reset links securely without exposing tokens in API responses.",
       },
       { status: 503 }
+    );
+  }
+
+  if (!isEmailRecipientAllowed(targetAccount.email)) {
+    return NextResponse.json(
+      { ok: false, error: "Email delivery is not allowed for this recipient in the staging environment." },
+      { status: 403 }
     );
   }
 
