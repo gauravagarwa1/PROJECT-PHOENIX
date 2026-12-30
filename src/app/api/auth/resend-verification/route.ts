@@ -22,8 +22,8 @@ export async function POST(req: NextRequest) {
     const ip = extractClientIp(req);
     const ipKey = ip === "untrusted-proxy" ? `verify:proxy:${email}` : `verify:ip:${ip}`;
     const [ipLimit, emailLimit] = await Promise.all([
-      checkAndRecordDistributedRateLimit("email_verification", ipKey, { maxAttempts: 5, consume: true }),
-      checkAndRecordDistributedRateLimit("email_verification", `verify:email:${email}`, { maxAttempts: 3, consume: true }),
+      checkAndRecordDistributedRateLimit("verification", ipKey, { maxAttempts: 5, consume: true }),
+      checkAndRecordDistributedRateLimit("verification", `verify:email:${email}`, { maxAttempts: 3, consume: true }),
     ]);
     if (!ipLimit.allowed || !emailLimit.allowed) {
       const retry = Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds);

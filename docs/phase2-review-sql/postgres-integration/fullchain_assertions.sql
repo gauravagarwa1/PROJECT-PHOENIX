@@ -212,6 +212,32 @@ BEGIN
   RESET ROLE;
   SET LOCAL ROLE service_role;
 
+  -- Verify EVERY canonical application rate-limit scope works cleanly via 5-arg runtime RPC and invalid scopes reject (23514)
+  DECLARE
+    v_scope text;
+    v_valid_scopes CONSTANT text[] := ARRAY[
+      'login', 'forgot_password', 'reset_password', 'guardian_invite', 'verification', 'api'
+    ];
+    v_legacy_rejected boolean := false;
+  BEGIN
+    FOREACH v_scope IN ARRAY v_valid_scopes LOOP
+      SELECT * INTO v_rl5 FROM public.check_and_record_rate_limit('fc-scope-' || v_scope, v_scope, 2, 300, 300);
+      IF NOT v_rl5.allowed OR v_rl5.attempt_count <> 1 THEN
+        RAISE EXCEPTION 'FAIL FC-7s: 5-arg runtime rate limiter failed for scope %', v_scope;
+      END IF;
+      PERFORM public.reset_rate_limit_bucket('fc-scope-' || v_scope);
+    END LOOP;
+
+    BEGIN
+      PERFORM * FROM public.check_and_record_rate_limit('fc-bad-email-verif', 'email_verification', 2, 300, 300);
+    EXCEPTION WHEN check_violation THEN
+      v_legacy_rejected := true;
+    END;
+    IF NOT v_legacy_rejected THEN
+      RAISE EXCEPTION 'FAIL FC-7t: expected email_verification scope to fail CHECK constraint with check_violation';
+    END IF;
+  END;
+
   -- Verify BOTH 5-arg runtime check_and_record_rate_limit and 4-arg Phase 2 overload
   SELECT * INTO v_rl5 FROM public.check_and_record_rate_limit('fc-runtime-bucket', 'login', 2, 300, 300);
   IF NOT v_rl5.allowed OR v_rl5.attempt_count <> 1 THEN
