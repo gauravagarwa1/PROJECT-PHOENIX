@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { DemoAccount, PhoenixDatabase } from "@/types/phoenix";
+import { isEmailRecipientAllowed } from "./emailSafety";
 
 export const EMAIL_VERIFICATION_TTL_MS = 30 * 60 * 1000;
 
@@ -42,6 +43,9 @@ export async function sendEmailVerificationEmail(
   recipientName: string,
   verificationUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
+  if (!isEmailRecipientAllowed(toEmail)) {
+    return { sent: false, configured: true, error: "Email recipient is not allowed in this environment." };
+  }
   const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) return { sent: false, configured: false };
   const from = process.env.EMAIL_FROM?.trim() || "Project Phoenix <onboarding@resend.dev>";

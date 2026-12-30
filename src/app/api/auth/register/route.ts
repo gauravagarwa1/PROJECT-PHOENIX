@@ -9,6 +9,7 @@ import {
 import { appendAuditLog } from "@/lib/authorization";
 import { hashGuardianInviteCode } from "@/lib/guardianInvite";
 import { generateEmailVerificationToken, sendEmailVerificationEmail, EMAIL_VERIFICATION_TTL_MS } from "@/lib/emailVerification";
+import { isEmailRecipientAllowed } from "@/lib/emailSafety";
 import {
   DatabaseConfigurationError,
   DatabasePersistenceError,
@@ -136,6 +137,13 @@ export async function POST(req: NextRequest) {
     }
 
     const emailProviderConfigured = Boolean(process.env.RESEND_API_KEY?.trim());
+    if (emailProviderConfigured && !isEmailRecipientAllowed(emailNorm)) {
+      return NextResponse.json(
+        { ok: false, error: "Email verification is not available for this address in the staging environment." },
+        { status: 503 }
+      );
+    }
+
     if (process.env.NODE_ENV === "production" && !emailProviderConfigured) {
       return NextResponse.json(
         { ok: false, error: "Email verification is not configured. Please try again later." },

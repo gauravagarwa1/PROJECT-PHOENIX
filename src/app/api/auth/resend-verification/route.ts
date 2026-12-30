@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { issueEmailVerification, sendEmailVerificationEmail } from "@/lib/emailVerification";
+import { isEmailRecipientAllowed } from "@/lib/emailSafety";
 import { checkAndRecordDistributedRateLimit, extractClientIp, RateLimitUnavailableError } from "@/lib/rateLimit";
 import { DatabaseConfigurationError, DatabasePersistenceError, mutateServerDbWithConcurrency, RevisionConflictError } from "@/lib/serverDb";
 
@@ -28,6 +29,10 @@ export async function POST(req: NextRequest) {
     if (!ipLimit.allowed || !emailLimit.allowed) {
       const retry = Math.max(ipLimit.retryAfterSeconds, emailLimit.retryAfterSeconds);
       return NextResponse.json({ ok: false, error: `Too many verification requests. Try again in ${Math.ceil(retry / 60)} minute(s).` }, { status: 429 });
+    }
+
+    if (process.env.RESEND_API_KEY?.trim() && !isEmailRecipientAllowed(email)) {
+      return NextResponse.json({ ok: true, message: "If the account requires verification, a new link will be sent." });
     }
 
     if (!process.env.RESEND_API_KEY?.trim() && process.env.NODE_ENV === "production") {

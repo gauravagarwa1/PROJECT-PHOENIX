@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { appendAuditLog } from "@/lib/authorization";
+import { isEmailRecipientAllowed } from "@/lib/emailSafety";
 import {
   issuePasswordResetForAccount,
   resolveRequestOrigin,
@@ -119,6 +120,15 @@ export async function POST(req: NextRequest) {
         deliveryMode: "admin_assisted",
         message:
           "Shared demo sandbox credentials are fixed. Registered users can receive password reset links via email.",
+      });
+    }
+
+    if (emailProviderConfigured && !isEmailRecipientAllowed(account.email)) {
+      // Preserve the non-enumerating response and avoid creating a reset token.
+      return NextResponse.json({
+        ok: true,
+        deliveryMode: "email",
+        message: "If an account exists for that email, a password reset link has been sent.",
       });
     }
 
