@@ -12,6 +12,7 @@ describe("staging outbound email recipient safety", () => {
   it("allows an exact normalized QA email in staging", () => {
     vi.stubEnv("PHOENIX_ENV", "staging");
     vi.stubEnv("PHOENIX_STAGING_EMAIL_ALLOWLIST", "QA@Example.com, second@example.org");
+    vi.stubEnv("PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST", "");
 
     expect(isEmailRecipientAllowed("qa@example.com")).toBe(true);
     expect(isEmailRecipientAllowed("second@example.org")).toBe(true);
@@ -20,6 +21,7 @@ describe("staging outbound email recipient safety", () => {
 
   it("allows an exact domain only, not a subdomain", () => {
     vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("PHOENIX_STAGING_EMAIL_ALLOWLIST", "");
     vi.stubEnv("PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST", "qa.example.com");
 
     expect(isEmailRecipientAllowed("tester@qa.example.com")).toBe(true);
