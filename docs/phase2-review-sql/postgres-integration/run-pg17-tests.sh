@@ -287,4 +287,48 @@ done
 echo "[PG17] Running full-chain assertions..."
 run_psql_db "phoenix_fullchain" -v ON_ERROR_STOP=1 < "${SCRIPT_DIR}/fullchain_assertions.sql" 2>&1 | tee "${LOG_DIR}/13_fullchain_assertions.log"
 
+if command -v pg_dump >/dev/null 2>&1 && pg_dump --version 2>/dev/null | grep -qE ' 17\.'; then
+  echo "[PG17] Running disposable PostgreSQL 17 backup (full + schema-only) and scratch restore verification..."
+  BACKUP_SMOKE_DIR="${LOG_DIR}/backup-smoke"
+  rm -rf "${BACKUP_SMOKE_DIR}"
+  mkdir -p "${BACKUP_SMOKE_DIR}"
+
+  export PHOENIX_PG_DISPOSABLE_SOURCE_URL="${PG_BASE_URL}/phoenix_fullchain"
+  export PHOENIX_PG_SCRATCH_URL="${PG_BASE_URL}/phoenix_restore_scratch"
+  export PHOENIX_CONFIRM_SCRATCH_RESTORE="I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY"
+
+  bash "${REPO_ROOT}/docs/phase2-review-sql/scripts/pg17-backup.sh" \
+    --disposable-test --allow-disposable \
+    --backup-type full \
+    --schemas public,phoenix_v1_archive \
+    --output-dir "${BACKUP_SMOKE_DIR}" \
+    --project-id pg17-ci-fullchain > "${LOG_DIR}/14_backup_full.json"
+
+  FULL_DUMP_FILE="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).backupFilePath)' "${LOG_DIR}/14_backup_full.json")"
+  bash "${REPO_ROOT}/docs/phase2-review-sql/scripts/pg17-restore-verify.sh" \
+    --backup-file "${FULL_DUMP_FILE}" \
+    --confirm-scratch-restore \
+    --drop-scratch-after \
+    --report-out "${LOG_DIR}/15_restore_full_verify.json" > "${LOG_DIR}/15_restore_full_verify_stdout.json"
+
+  bash "${REPO_ROOT}/docs/phase2-review-sql/scripts/pg17-backup.sh" \
+    --disposable-test --allow-disposable \
+    --backup-type schema-only \
+    --schemas public,phoenix_v1_archive \
+    --output-dir "${BACKUP_SMOKE_DIR}" \
+    --project-id pg17-ci-schema > "${LOG_DIR}/16_backup_schema_only.json"
+
+  SCHEMA_DUMP_FILE="$(node -e 'console.log(JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")).backupFilePath)' "${LOG_DIR}/16_backup_schema_only.json")"
+  bash "${REPO_ROOT}/docs/phase2-review-sql/scripts/pg17-restore-verify.sh" \
+    --backup-file "${SCHEMA_DUMP_FILE}" \
+    --confirm-scratch-restore \
+    --drop-scratch-after \
+    --report-out "${LOG_DIR}/17_restore_schema_verify.json" > "${LOG_DIR}/17_restore_schema_verify_stdout.json"
+
+  rm -rf "${BACKUP_SMOKE_DIR}"
+  echo "[PG17] PASS: Full and schema-only PostgreSQL 17 backup + scratch restore verification succeeded."
+else
+  echo "[PG17] SKIP backup/restore smoke test: host pg_dump 17.x client binary not installed on runner."
+fi
+
 echo "[PG17] SUCCESS: Focused M1-M4 suite AND complete Phase 1 -> Seed -> M1-M4 -> Runtime full-chain suite passed."

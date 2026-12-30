@@ -69,7 +69,7 @@ export function extractSupabaseProjectRef(rawUrl: string): string | null {
   return match ? match[1] : null;
 }
 
-function parseForbiddenRefs(env: Record<string, string | undefined>): Set<string> {
+export function parseForbiddenRefs(env: Record<string, string | undefined>): Set<string> {
   const out = new Set<string>(KNOWN_PRODUCTION_PROJECT_REFS);
   const prodUrlRef = env.PHOENIX_PRODUCTION_SUPABASE_URL
     ? extractSupabaseProjectRef(env.PHOENIX_PRODUCTION_SUPABASE_URL)
@@ -83,7 +83,7 @@ function parseForbiddenRefs(env: Record<string, string | undefined>): Set<string
   return out;
 }
 
-function parseAllowedStagingRefs(env: Record<string, string | undefined>): string[] {
+export function parseAllowedStagingRefs(env: Record<string, string | undefined>): string[] {
   const raw = env.PHOENIX_STAGING_PROJECT_REF ?? '';
   return raw
     .split(',')
@@ -91,14 +91,16 @@ function parseAllowedStagingRefs(env: Record<string, string | undefined>): strin
     .filter((p) => p.length > 0 && !p.startsWith('<') && !PLACEHOLDER_REFS.has(p));
 }
 
-export function assertStagingMigrationEnv(
+export interface ValidatedStagingIdentity {
+  phoenixEnv: 'staging';
+  projectRef: string;
+  supabaseUrl?: string;
+}
+
+export function assertStagingProjectIdentity(
   env: Record<string, string | undefined>,
-  options: {
-    operation: string;
-    requiresWriteConfirmation: boolean;
-    explicitConfirmFlag?: boolean;
-  }
-): ValidatedStagingEnv {
+  options: { operation: string; requireSupabaseUrl: boolean }
+): ValidatedStagingIdentity {
   const phoenixEnv = env.PHOENIX_ENV?.trim().toLowerCase() ?? '';
   if (phoenixEnv !== 'staging') {
     throw new StagingEnvironmentSafetyError(
@@ -126,45 +128,79 @@ export function assertStagingMigrationEnv(
   }
 
   const supabaseUrl = env.SUPABASE_URL?.trim() ?? '';
-  if (!supabaseUrl) {
-    throw new StagingEnvironmentSafetyError(
-      'MISSING_SUPABASE_URL',
-      `[${options.operation}] Refused: server-only SUPABASE_URL must be explicitly set (never fallback blindly).`
-    );
-  }
+  let resolvedRef: string;
 
-  const urlRef = extractSupabaseProjectRef(supabaseUrl);
-  if (!urlRef) {
-    throw new StagingEnvironmentSafetyError(
-      'MISSING_SUPABASE_URL',
-      `[${options.operation}] Refused: SUPABASE_URL must be an HTTPS Supabase project URL.`
-    );
-  }
-
-  if (forbiddenRefs.has(urlRef)) {
-    throw new StagingEnvironmentSafetyError(
-      'PRODUCTION_TARGET_BLOCKED',
-      `[${options.operation}] Refused: SUPABASE_URL points to blocked/production project ref '${urlRef}'.`
-    );
-  }
-
-  if (!allowedRefs.includes(urlRef)) {
-    throw new StagingEnvironmentSafetyError(
-      'UNLISTED_STAGING_PROJECT',
-      `[${options.operation}] Refused: project ref '${urlRef}' is not in PHOENIX_STAGING_PROJECT_REF allowlist.`
-    );
+  if (supabaseUrl) {
+    const urlRef = extractSupabaseProjectRef(supabaseUrl);
+    if (!urlRef) {
+      throw new StagingEnvironmentSafetyError(
+        'MISSING_SUPABASE_URL',
+        `[${options.operation}] Refused: SUPABASE_URL must be an HTTPS Supabase project URL.`
+      );
+    }
+    if (forbiddenRefs.has(urlRef)) {
+      throw new StagingEnvironmentSafetyError(
+        'PRODUCTION_TARGET_BLOCKED',
+        `[${options.operation}] Refused: SUPABASE_URL points to blocked/production project ref '${urlRef}'.`
+      );
+    }
+    if (!allowedRefs.includes(urlRef)) {
+      throw new StagingEnvironmentSafetyError(
+        'UNLISTED_STAGING_PROJECT',
+        `[${options.operation}] Refused: project ref '${urlRef}' is not in PHOENIX_STAGING_PROJECT_REF allowlist.`
+      );
+    }
+    resolvedRef = urlRef;
+  } else {
+    if (options.requireSupabaseUrl) {
+      throw new StagingEnvironmentSafetyError(
+        'MISSING_SUPABASE_URL',
+        `[${options.operation}] Refused: server-only SUPABASE_URL must be explicitly set (never fallback blindly).`
+      );
+    }
+    if (allowedRefs.length !== 1) {
+      throw new StagingEnvironmentSafetyError(
+        'UNLISTED_STAGING_PROJECT',
+        `[${options.operation}] Refused: unambiguous single PHOENIX_STAGING_PROJECT_REF is required when SUPABASE_URL is unset.`
+      );
+    }
+    resolvedRef = allowedRefs[0];
   }
 
   const publicUrl = env.NEXT_PUBLIC_SUPABASE_URL?.trim();
   if (publicUrl) {
     const publicRef = extractSupabaseProjectRef(publicUrl);
-    if (!publicRef || publicRef !== urlRef) {
+    if (!publicRef || forbiddenRefs.has(publicRef) || publicRef !== resolvedRef) {
       throw new StagingEnvironmentSafetyError(
         'PUBLIC_SERVER_URL_MISMATCH',
-        `[${options.operation}] Refused: NEXT_PUBLIC_SUPABASE_URL ref does not match SUPABASE_URL staging ref '${urlRef}'.`
+        `[${options.operation}] Refused: NEXT_PUBLIC_SUPABASE_URL ref does not match ${
+          supabaseUrl ? 'SUPABASE_URL' : 'verified'
+        } staging ref '${resolvedRef}'.`
       );
     }
   }
+
+  return {
+    phoenixEnv: 'staging',
+    projectRef: resolvedRef,
+    ...(supabaseUrl ? { supabaseUrl } : {}),
+  };
+}
+
+export function assertStagingMigrationEnv(
+  env: Record<string, string | undefined>,
+  options: {
+    operation: string;
+    requiresWriteConfirmation: boolean;
+    explicitConfirmFlag?: boolean;
+  }
+): ValidatedStagingEnv {
+  const identity = assertStagingProjectIdentity(env, {
+    operation: options.operation,
+    requireSupabaseUrl: true,
+  });
+  const urlRef = identity.projectRef;
+  const supabaseUrl = identity.supabaseUrl!;
 
   const isPlaceholder = (val: string) =>
     !val || val.startsWith('<') || val.startsWith('your-') || val.includes('replace-with-');

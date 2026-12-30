@@ -36,9 +36,9 @@ export PG_STAGING_URL="postgresql://postgres:<STAGING_DB_PASSWORD>@db.<STAGING_P
 - **Recovery Action:** Unset env vars immediately; re-open clean staging shell.
 
 ### Stage 2 — Confirm Backup Integrity
-- **Preconditions:** Synthetic staging dataset seeded; pre-rehearsal full dump + schema dump taken on bastion (`pg_dump` 17.x) or Supabase staging snapshot created.
-- **Exact Command:** `sha256sum staging_pre_phase2.dump && pg_restore --list staging_pre_phase2.dump | head -n 40` (on release bastion with PostgreSQL 17 client tools).
-- **Expected Output:** Non-zero SHA-256 hash and valid table TOC (`phoenix_state`, `audit_logs`, `revoked_sessions`, `student_profiles`, `consent_records`).
+- **Preconditions:** Synthetic staging dataset seeded; pre-rehearsal full dump + schema dump taken on bastion (`pg_dump` 17.x) via [`pg17-backup.ps1`](../phase2-review-sql/scripts/pg17-backup.ps1) / [`pg17-backup.sh`](../phase2-review-sql/scripts/pg17-backup.sh) and scratch-verified via [`pg17-restore-verify.ps1`](../phase2-review-sql/scripts/pg17-restore-verify.ps1) / [`pg17-restore-verify.sh`](../phase2-review-sql/scripts/pg17-restore-verify.sh) (see [`BACKUP_AND_DATA_PROTECTION.md`](./BACKUP_AND_DATA_PROTECTION.md)).
+- **Exact Command:** `bash docs/phase2-review-sql/scripts/pg17-backup.sh --env-file .env.staging --backup-type full --schemas public` followed by `bash docs/phase2-review-sql/scripts/pg17-restore-verify.sh --backup-file .phoenix-backups/<archive>.dump --confirm-scratch-restore --drop-scratch-after` (requires PostgreSQL 17 client tools).
+- **Expected Output:** Non-zero SHA-256 hash, `.manifest.json` TOC (`phoenix_state`, `audit_logs`, `revoked_sessions`, `student_profiles`, `consent_records`), and `.restore-verify.json` `ok: true`.
 - **Pass/Fail Criteria:** PASS iff checksum recorded AND test restore verified on isolated scratch target.
 - **Evidence to Retain:** Recorded SHA-256 checksum and test restore verification log.
 - **Abort Condition:** Missing dump, unreadable archive, or unverified restore.

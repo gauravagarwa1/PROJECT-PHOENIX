@@ -1,70 +1,209 @@
-# Project Phoenix — Backup, Data Protection & Anonymization Plan
+# Project Phoenix — PostgreSQL 17 Backup, Restore Verification & Data Protection Guide
 
 **Branch:** `phoenix-improvement`  
-**Status:** Preparation Plan (**Zero Live Staging/Production Backups Read or Executed Here**)
+**Production Reference (Strictly Off-Limits):** `fiqfszrqwyjngkolcdoy`
 
 ---
 
 ## 1. Honest Verification Baseline
 
-- Backups of live production (`fiqfszrqwyjngkolcdoy`) have **not** been queried, downloaded, or verified in this session (strictly outside task authorization).
-- No production data may ever be copied directly into staging without running a verified anonymization pass first.
-- For controlled Phase 2 staging rehearsal, **synthetic seed data (`buildSeededDatabase()` + synthetic edge-case fixtures)** is the default baseline. If a schema clone is later needed, only an explicit pre-anonymized synthetic snapshot may be loaded.
+- Live backups of production (`fiqfszrqwyjngkolcdoy`) or live staging (`efuunjsqzjmkhpvtjjhh`) have **not** been executed here (strictly outside authorization for tooling implementation).
+- PostgreSQL client tooling installed on the Windows authoring workstation currently reports **`PostgreSQL 19.0`** (`C:\Program Files\PostgreSQL\19\bin`). Because staging and CI run **PostgreSQL `17.12`**, both backup and restore-verification tools **fail closed** unless **PostgreSQL `17.x`** `pg_dump`, `pg_restore`, and `psql` binaries are present (or specified via `--pg-bin-dir` / `PHOENIX_PG17_BIN_DIR`).
+- Automated unit verification runs offline against synthetic fixtures and mocks, while end-to-end PostgreSQL `17.12` backup (`full` + `schema-only`) and scratch-restore verification are wired into [`docs/phase2-review-sql/postgres-integration/run-pg17-tests.sh`](../phase2-review-sql/postgres-integration/run-pg17-tests.sh) (CI on `ubuntu-latest` with `postgres:17.12-alpine` + `postgresql-client-17`).
+- No production personal data may ever be loaded into staging or scratch databases without verified anonymization (Section 10).
 
 ---
 
-## 2. Backup Layers (Pre-Rehearsal & Pre/Post-Migration)
+## 2. Architecture & Tooling Overview
 
-> **CLI Note:** Neither `supabase` CLI nor `vercel` CLI nor `pg_dump` is installed on the local Windows authoring workstation. Operators running backups from a release bastion with PostgreSQL 17 client tools (`pg_dump` / `psql` 17.x) or Supabase Dashboard PITR must verify client version compatibility (`pg_dump --version` = `17.x`) before execution.
+| Component | Path | Responsibility |
+|---|---|---|
+| **Core Library** | [`docs/phase2-review-sql/scripts/pg17-backup-lib.ts`](../phase2-review-sql/scripts/pg17-backup-lib.ts) | Client/server PG `17.x` validation, target identity guards (`staging-env-guard.ts`), secret scrubbing, `PGPASSWORD`-isolated execution, `pg_restore --list` TOC check, SHA-256 verification, manifest generation, scratch restore verification report |
+| **Backup CLI + Wrappers** | [`pg17-backup.ts`](../phase2-review-sql/scripts/pg17-backup.ts), [`pg17-backup.ps1`](../phase2-review-sql/scripts/pg17-backup.ps1), [`pg17-backup.sh`](../phase2-review-sql/scripts/pg17-backup.sh) | Compressed custom-format dumps (`--format=custom --compress=6 --no-owner --no-privileges`), `full` and `schema-only` modes, `.dump.sha256`, `.manifest.json` |
+| **Restore Verifier + Wrappers** | [`pg17-restore-verify.ts`](../phase2-review-sql/scripts/pg17-restore-verify.ts), [`pg17-restore-verify.ps1`](../phase2-review-sql/scripts/pg17-restore-verify.ps1), [`pg17-restore-verify.sh`](../phase2-review-sql/scripts/pg17-restore-verify.sh) | Separate fail-closed restore-verification tool writing strictly to disposable local PG `17.x` scratch databases and producing `.restore-verify.json` |
 
-| Backup Type | Purpose | Scope | Storage & Encryption |
-|---|---|---|---|
-| **Full Database Snapshot (PITR / Logical Dump)** | Complete point-in-time recovery prior to any M1–M4 rehearsal | `public` + `auth` (or staging equivalent) | Supabase automated PITR snapshot + encrypted (`AES-256` / KMS) off-box backup artifact verified by `sha256sum`. |
-| **Schema-Only Backup** | Clean structural baseline & `pg_depend` diffing (`schema.sql`) | `public` DDL, constraints, indexes, policies, grants, functions | Retained in encrypted release artifact store (never containing user rows). |
-| **Data-Only Pre/Post-Migration Archive** | Fast table comparison (`M1` in-DB archive + pre-backfill dump) | `phoenix_state` (`main`), `audit_logs`, `revoked_sessions`, `consent_records`, `student_profiles` | Stored inside `public.phoenix_state_archive` & `public.audit_logs_v1_backup` by **M1**, plus external compressed dump with SHA-256 checksum. |
-| **Auth & Storage** | Staging identity & bucket isolation | Separate staging `auth.users` & private staging buckets (no prod storage copy) | Separate staging project; zero cross-project credentials. |
-
----
-
-## 3. Backup Integrity Verification & Restore Rehearsal
-
-A backup does **NOT** count as valid until restored and checked:
-1. Compute and record cryptographic checksum (`sha256sum <backup_file>`) immediately after dump creation.
-2. Restore backup onto an **isolated disposable restore target** (staging restore project or clean ephemeral PG 17 container).
-3. Verify table counts, schema version (`supabase_migrations`), `phoenix_state.revision`, and SHA-256 digest of `phoenix_state.payload` match the captured pre-migration manifest.
-4. Record restore start timestamp, completion timestamp, and verified row parity before granting rehearsal pass.
+Every dump generates three co-located artifacts inside `.phoenix-backups/` (git-ignored):
+1. `phoenix-<projectIdentifier>-<backupType>-<utcTimestamp>.dump` (compressed PostgreSQL custom archive)
+2. `...dump.sha256` (standard `<sha256>  <filename>` checksum file)
+3. `...dump.manifest.json` (non-secret metadata: UTC timestamp, PG 17 client & server versions, `backupType`, byte size, SHA-256 checksum, `projectIdentifier`, `pg_restore --list` TOC entry count, `schemaTables`, `selectedTableRowCounts`, and non-secret `phoenix_state` revision & payload SHA-256 digest)
 
 ---
 
-## 4. RPO & RTO Policy (Unmeasured Until Rehearsal)
+## 3. Required Environment Variables
 
-- **Important:** Actual RPO and RTO metrics are **NOT YET MEASURED** on Supabase staging. Do not claim numeric RPO/RTO SLA compliance until recorded during Stage 20 of [`M1_M4_STAGING_REHEARSAL_RUNBOOK.md`](./M1_M4_STAGING_REHEARSAL_RUNBOOK.md).
-- **Target Rehearsal Objectives to Validate:**
-  - *Stage B rollback (`jsonb_primary` switch):* target `RPO = 0` (to be proven via single-transaction dual-write verification).
-  - *Stage C Tier 2 reverse-projection (`commit_reverse_projection_atomic`):* measure total wall-clock elapsed time (`maintenance read-only on` -> `outbox drain` -> `reverse export commit` -> `verification smoke checks`) as **Measured Staging RTO**, and verify `0` lost committed transactions (`RPO`).
+### Backup Source Variables (Staging Mode — Default)
+
+| Variable | Required | Purpose & Safety Rules |
+|---|---|---|
+| `PHOENIX_ENV` | **Yes** | Must equal `staging` |
+| `PHOENIX_STAGING_PROJECT_REF` | **Yes** | Allowlisted staging project ref (e.g. `efuunjsqzjmkhpvtjjhh`). Must never contain `fiqfszrqwyjngkolcdoy` or placeholders. |
+| `STAGING_BACKUP_DATABASE_URL` or `PG_STAGING_URL` | **Yes** | Staging PostgreSQL URI (`postgresql://...`). Must target `db.<ref>.supabase.co` or `*.pooler.supabase.com` with username ending in `.<ref>` and SSL mode `require`, `verify-ca`, or `verify-full`. **Session pooler port `5432` or direct DB port `5432` is required for `pg_dump`.** |
+| `PHOENIX_PG17_BIN_DIR` | Optional | Directory containing PostgreSQL `17.x` `pg_dump`, `pg_restore`, and `psql` binaries (required when system `PATH` points to PG 16/18/19). |
+| `PHOENIX_BACKUP_DIR` / `--output-dir` | Optional | Destination folder for dumps/manifests (defaults to `.phoenix-backups/`). |
+
+### Disposable Source Override (Local/CI Synthetic Tests ONLY)
+
+| Variable | Required | Purpose & Safety Rules |
+|---|---|---|
+| `PHOENIX_PG_DISPOSABLE_SOURCE_URL` or `PHOENIX_PG_TEST_URL` | Only with `--disposable-test --allow-disposable` | Must target an isolated local/container host (`127.0.0.1`, `localhost`, `::1`, `postgres`, `postgres17`, `host.docker.internal`). Refuses any Supabase/remote host. |
+
+### Scratch Restore Verification Variables
+
+| Variable | Required | Purpose & Safety Rules |
+|---|---|---|
+| `PHOENIX_PG_SCRATCH_URL` | **Yes** | Dedicated local disposable PG `17.x` URI (`127.0.0.1`, `localhost`, `postgres17`, etc.) with a safe scratch database name such as `phoenix_restore_scratch` (never `postgres`, `template0`, `template1`, `production`, `staging`, or any Supabase/remote ref). |
+| `PHOENIX_CONFIRM_SCRATCH_RESTORE` | **Yes** | Must equal `I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY` **AND** CLI flag `--confirm-scratch-restore` must be passed. |
 
 ---
 
-## 5. Synthetic & Anonymization Specification (Zero Real PII in Staging)
+## 4. Windows Backup Instructions (PowerShell)
 
-Any dataset loaded into staging must use purely synthetic records or pass all rules below while **preserving referential integrity**:
+1. **Install PostgreSQL 17.x side-by-side** (if system `PATH` currently resolves to PostgreSQL 19.0 or another major version):
+   ```powershell
+   winget install PostgreSQL.PostgreSQL.17
+   & "C:\Program Files\PostgreSQL\17\bin\pg_dump.exe" --version
+   & "C:\Program Files\PostgreSQL\17\bin\pg_restore.exe" --version
+   & "C:\Program Files\PostgreSQL\17\bin\psql.exe" --version
+   ```
+   Confirm all three report `PostgreSQL 17.x`.
+2. **Set approved staging backup URI** in your local git-ignored `.env.staging` (or current PowerShell session only — never `.env.local` and never commit it):
+   ```powershell
+   $env:PHOENIX_PG17_BIN_DIR = "C:\Program Files\PostgreSQL\17\bin"
+   ```
+3. **Create a compressed full backup** (after explicit staging approval):
+   ```powershell
+   .\docs\phase2-review-sql\scripts\pg17-backup.ps1 `
+     -EnvFile ".env.staging" `
+     -BackupType "full" `
+     -Schemas "public" `
+     -OutputDir ".phoenix-backups"
+   ```
+4. **Create a compressed schema-only backup** (also captures `phoenix_v1_archive` if Phase 2 M2 is applied):
+   ```powershell
+   .\docs\phase2-review-sql\scripts\pg17-backup.ps1 `
+     -EnvFile ".env.staging" `
+     -BackupType "schema-only" `
+     -Schemas "public,phoenix_v1_archive" `
+     -OutputDir ".phoenix-backups"
+   ```
+
+---
+
+## 5. Linux Backup Instructions (Bash)
+
+1. **Install PostgreSQL 17 client tools (`17.x`):**
+   ```bash
+   sudo apt-get update && sudo apt-get install -y postgresql-client-17
+   pg_dump --version && pg_restore --version && psql --version
+   ```
+2. **Create a compressed full backup** (after explicit staging approval):
+   ```bash
+   bash docs/phase2-review-sql/scripts/pg17-backup.sh \
+     --env-file .env.staging \
+     --backup-type full \
+     --schemas public \
+     --output-dir .phoenix-backups
+   ```
+3. **Create a compressed schema-only backup:**
+   ```bash
+   bash docs/phase2-review-sql/scripts/pg17-backup.sh \
+     --env-file .env.staging \
+     --backup-type schema-only \
+     --schemas public,phoenix_v1_archive \
+     --output-dir .phoenix-backups
+   ```
+
+---
+
+## 6. Restore Verification Instructions (Disposable Scratch DB Only)
+
+A backup does **not** count as valid until SHA-256 verification, `pg_restore --list`, and scratch restoration parity checks all pass:
+
+1. Start an isolated local/disposable PostgreSQL `17.x` server (e.g., `postgres:17.12-alpine` container or local PG 17 instance). Never point `PHOENIX_PG_SCRATCH_URL` at staging or production.
+2. **Linux / macOS:**
+   ```bash
+   export PHOENIX_PG_SCRATCH_URL="postgresql://postgres:<LOCAL_SCRATCH_PW>@127.0.0.1:55432/phoenix_restore_scratch"
+   export PHOENIX_CONFIRM_SCRATCH_RESTORE="I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY"
+
+   bash docs/phase2-review-sql/scripts/pg17-restore-verify.sh \
+     --backup-file .phoenix-backups/<archive>.dump \
+     --confirm-scratch-restore \
+     --drop-scratch-after
+   ```
+3. **Windows PowerShell:**
+   ```powershell
+   $env:PHOENIX_PG_SCRATCH_URL = "postgresql://postgres:<LOCAL_SCRATCH_PW>@127.0.0.1:55432/phoenix_restore_scratch"
+   $env:PHOENIX_CONFIRM_SCRATCH_RESTORE = "I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY"
+   $env:PHOENIX_PG17_BIN_DIR = "C:\Program Files\PostgreSQL\17\bin"
+
+   .\docs\phase2-review-sql\scripts\pg17-restore-verify.ps1 `
+     -BackupFile ".phoenix-backups\<archive>.dump" `
+     -ConfirmScratchRestore `
+     -DropScratchAfter
+   ```
+4. **What the verifier checks automatically:**
+   - Rejects any remote/Supabase/production target (`fiqfszrqwyjngkolcdoy`), staging ref, or protected DB name (`postgres`, `template0`, `template1`, `staging`, `production`).
+   - Validates `.manifest.json` structure and computes live archive SHA-256 against **both** `.manifest.json` and `.dump.sha256` before touching any database.
+   - Runs `pg_restore --list` to verify archive TOC readability.
+   - Recreates the scratch database (`DROP DATABASE IF EXISTS ... WITH (FORCE)` + `CREATE DATABASE ...`), loads Supabase role/auth compatibility (`00_roles_auth_only_shim.sql`), and runs `pg_restore --exit-on-error --no-owner --no-privileges`.
+   - Verifies schema table presence (`missingTables = []`), table row count parity (`restored === expected` for `full`; `0` rows per table for `schema-only`), `0` invalid indexes (`pg_index`), `0` unvalidated constraints (`pg_constraint`), and exact `phoenix_state.revision` & `payload` SHA-256 match (for `full` backups containing `phoenix_state`).
+   - Emits a secret-free `.restore-verify.json` report.
+
+---
+
+## 7. Recovery Procedure & Unmeasured RPO / RTO Policy
+
+- **Never overwrite live staging or production automatically.** `pg17-restore-verify` is strictly isolated to local/disposable scratch databases.
+- **Controlled Staging Recovery (manual, approval-gated):**
+  1. Confirm staging application writes are halted (maintenance window) and identify the verified pre-incident `.dump`, `.dump.sha256`, `.manifest.json`, and `.restore-verify.json` report.
+  2. Re-verify `sha256sum -c <archive>.dump.sha256` and `pg_restore --list <archive>.dump` on the operator bastion (`pg_restore --version` = `17.x`).
+  3. On an approved, explicitly verified staging maintenance connection, clean the affected staging schema / recreate target objects per approved change ticket, restore via `pg_restore --exit-on-error --no-owner --no-privileges --schema=public`, and re-verify row counts + `phoenix_state` SHA-256 digest + `SELECT version();` + Supabase Security Advisors.
+- **RPO / RTO Honesty Baseline:** Actual Recovery Point Objective (**RPO**) and Recovery Time Objective (**RTO**) remain **NOT YET MEASURED** until Stage 20 of [`M1_M4_STAGING_REHEARSAL_RUNBOOK.md`](./M1_M4_STAGING_REHEARSAL_RUNBOOK.md) executes live against `efuunjsqzjmkhpvtjjhh`. (Note: Supabase Free tier does not provide managed PITR, making pre-change PG `17.x` `pg_dump` + scratch verification mandatory.)
+
+---
+
+## 8. Backup Retention Recommendations
+
+| Environment / Artifact | Retention | Storage Controls |
+|---|---|---|
+| **Pre-Phase-1 / Pre-M1..M4 Staging Dumps** | Delete cleanly **within 30 days** after staging rehearsal completion/cleanup | Encrypted at rest (`AES-256`/KMS) on bastion or private artifact store; **never** commit `.phoenix-backups/`, `.dump`, `.sha256`, `.manifest.json`, or `.restore-verify.json` to Git |
+| **Schema-Only Baseline Archives** | Retain across active release cycle | May be retained longer as non-PII DDL reference inside encrypted release artifacts |
+| **Restore Verification Reports (`.restore-verify.json`)** | Retain alongside deployment audit records (`14–30` days) | Verify zero secrets/URIs via `redactSensitiveForLog` before attaching to release tickets |
+
+---
+
+## 9. Security Precautions
+
+- **Zero hardcoded credentials:** Connections come only from approved runtime/env-file variables (`STAGING_BACKUP_DATABASE_URL`, `PG_STAGING_URL`, `PHOENIX_PG_SCRATCH_URL`).
+- **No passwords in process `argv` or logs:** Tools strip URIs into `--host`, `--port`, `--username`, `--dbname` and pass `PGPASSWORD`/`PGSSLMODE` solely inside child process `env`. All stdout, stderr, manifests, and reports pass through strict secret scrubbing and assertion checks (`assertObjectContainsNoSecrets`).
+- **Fail-closed identity:** Missing `PHOENIX_ENV=staging`, missing `PHOENIX_STAGING_PROJECT_REF`, placeholder refs, unknown hostnames not matching `PHOENIX_STAGING_PROJECT_REF`, weak `sslmode`, or any production ref (`fiqfszrqwyjngkolcdoy`) fail immediately before invoking `pg_dump` or `pg_restore`.
+- **Git hygiene:** `.gitignore` ignores `.phoenix-backups/`, `backups/`, `*.dump`, `*.pgdump`, `*.backup`, `*.dump.sha256`, `*.manifest.json`, and `*.restore-verify.json`, alongside `.env*`.
+- **Zero real PII:** Scratch testing must use synthetic data only (Section 10).
+
+---
+
+## 10. Synthetic & Anonymization Specification (Zero Real PII in Staging)
 
 | Entity / Category | Anonymization & Referential Integrity Rules | Preserved Fields | Destroyed / Regenerated Fields |
 |---|---|---|---|
-| **Accounts & Profiles** | Map every account `id` / UUID deterministically inside a one-way salted staging map; assign synthetic emails `staging.<role>.<n>@staging.phoenix.invalid`; assign fresh synthetic scrypt password hashes (`StagingTest@2026!` or randomized); keep `sessionGeneration = 0`. | `id`, `role`, `is_active`, `is_demo`, `institution` FK | Real `name` -> `User <Role> <N>`, real `email`, real `passwordHash`, real `title`, `auth_user_id`. |
-| **Institutions & Companies** | Rename real schools/universities/employers to `Staging Academy A`, `Staging Institute B`, `Staging Partner Co <N>`. Preserve distinct tenant grouping so cross-institution isolation tests remain valid. | Distinct IDs / groupings, `type`, `verified_partner` | Real institution/company legal names, locations -> generic cities (`Test City A/B`). |
-| **Student Records** | Replace `name`, `email`, `rollNumber`, `section`, `bio`, `location`. Preserve `stageId`, `skills`, `interests`, `teacherIds` linkage, and historical test state (`dob_verified = false`, `is_adult_eligible = false`, `consent_recruiter_discovery = false` for unverified historical records; synthetic `2004-05-10` with `dob_verified = true` only for explicit adult test fixtures). | `id`, `stageId`, FK links, aggregate progress %, skill/project relations | Real student names, real emails, real roll numbers, real dates of birth, exact home locations. |
-| **Guardian Relationships & Invites** | Keep multi-institution parent->child FK edges across synthetic `Staging Parent <N>` and `Staging Student <N>` profiles; regenerate all invite codes (`PHX-GDN-...`) and SHA-256 `codeHash` values using staging test codes. | Multi-institution link cardinality (`guardian_links`, `guardian_invites` expiry states) | Real parent names/phones/emails, production invite code hashes. |
-| **Teacher Assignments & Submissions** | Preserve `(institution_id, teacher_id, student_id)` and `(assignment_id, submission_id, evaluation_id)` FKs; sanitize `deliverableUrl` / `artifact_url` to `https://example.invalid/artifact/<id>` and replace free-text reflections with synthetic rubric text. | Foreign-key integrity, rubric scores, statuses | Real deliverable URLs, personal names inside project titles/reflections. |
-| **Recruiter Profiles & Jobs** | Map to synthetic company IDs and `Staging Recruiter <N>`; preserve `company_id` separation across at least two synthetic companies (`Staging Corp Alpha`, `Staging Corp Beta`). | `company_id` isolation, job status, skill requirements | Real recruiter names, real company contact details, real salary/internal notes. |
-| **Applications & Interviews** | Preserve `(company_id, application_id, job_id, candidate_id)` linkage and pre-existing `consent_withdrawn` / `shortlisted` test states; sanitize `cover_note`, `meeting_url` (`https://meet.example.invalid/<id>`), `interviewer`, and `notes`. | Statuses, company/job/candidate FKs | Personal cover letters, real meeting URLs, real interviewer names, notes. |
-| **Counsellor Notes** | Strip **100%** of real guidance narrative (`privateCounsellorNotes`, `note_body`, `guidanceReason`) and replace with synthetic fixture strings (`"Synthetic staging guidance note #<id>"`). | Row existence, counsellor/student/institution FKs | All real confidential counselling text and guidance reasons. |
-| **Audit & Consent Logs** | Strip real `email`, `ip_hash`, `metadata` PII, and `target_id` emails; map `actor_user_id` to anonymized account IDs; keep `action` / timestamp ordering cleanly. | Action types, chronological ordering, structural shape | Real actor emails, real IP hashes, personal identifiers in `metadata`. |
-| **Password Resets, Revoked Sessions & Files** | Purge/replace all active production reset tokens and real session `jti` entries; generate synthetic expired/unused tokens cleanly. Never import production uploaded files or signed storage paths. | Table structure / expiry boundary test cases | Real `tokenHash`, real `jti`, real file metadata/URLs. |
+| **Accounts & Profiles** | Map every account `id` / UUID deterministically inside a one-way salted staging map; assign synthetic emails `staging.<role>.<n>@staging.phoenix.invalid`; assign fresh synthetic scrypt password hashes; keep `sessionGeneration = 0`. | `id`, `role`, `is_active`, `is_demo`, `institution` FK | Real `name` -> `User <Role> <N>`, real `email`, real `passwordHash`, real `title`, `auth_user_id`. |
+| **Institutions & Companies** | Rename real schools/universities/employers to `Staging Academy A`, `Staging Institute B`, `Staging Partner Co <N>`. | Distinct IDs / groupings, `type`, `verified_partner` | Real institution/company legal names, real locations. |
+| **Student Records** | Replace `name`, `email`, `rollNumber`, `section`, `bio`, `location`. Preserve `stageId`, `skills`, `interests`, `teacherIds` linkage, and historical test state (`dob_verified = false`). | `id`, `stageId`, FK links, aggregate progress % | Real student names, emails, roll numbers, DOBs, home locations. |
+| **Guardian Relationships & Invites** | Keep multi-institution parent->child FK edges across synthetic fixtures; regenerate all invite codes (`PHX-GDN-...`) and SHA-256 `codeHash` values. | Multi-institution link cardinality (`guardian_links`, `guardian_invites`) | Real parent names/phones/emails, production invite hashes. |
+| **Teacher Assignments & Submissions** | Preserve `(institution_id, teacher_id, student_id)` and `(assignment_id, submission_id, evaluation_id)` FKs; sanitize URLs to `https://example.invalid/...`. | Foreign-key integrity, rubric scores, statuses | Real deliverable URLs, personal reflections. |
+| **Recruiter Profiles, Jobs, Applications & Interviews** | Use synthetic companies (`Staging Corp Alpha`/`Beta`), sanitize `cover_note`, `meeting_url` (`https://meet.example.invalid/<id>`), interviewer names, and notes. | `company_id` isolation, statuses, FKs | Personal cover letters, real meeting URLs, notes. |
+| **Counsellor Notes & Audit/Reset Logs** | Replace 100% of counselling text with `"Synthetic staging guidance note #<id>"`; purge real reset tokens and active `jti` sessions; strip actor emails / IP hashes. | Table shape, action ordering | Confidential notes, tokens, real PII. |
 
 ---
 
-## 6. Access Control & Retention
+## 11. Troubleshooting
 
-- Only authorized release engineers may hold staging `SUPABASE_SERVICE_ROLE_KEY` and backup dumps; **zero** staging credentials may be committed to git or stored in shared plain-text tickets.
-- Pre- and post-rehearsal backup files are encrypted at rest and **deleted cleanly within 30 days** of staging cleanup.
+| Error Code / Symptom | Cause | Resolution |
+|---|---|---|
+| `PG17_VERSION_MISMATCH` (`major version 19 detected`) | `PATH` resolves to PG 19 (or PG 16) instead of PG 17 | Install PostgreSQL `17.x` side-by-side (`C:\Program Files\PostgreSQL\17\bin` on Windows or `postgresql-client-17` on Linux) and pass `--pg-bin-dir` / `PHOENIX_PG17_BIN_DIR` |
+| `PG17_BINARY_MISSING` | `pg_dump`, `pg_restore`, or `psql` not found | Install PostgreSQL 17 client tools and verify `pg_dump --version`, `pg_restore --version`, and `psql --version` |
+| `PRODUCTION_TARGET_BLOCKED` | Target URI, `PHOENIX_STAGING_PROJECT_REF`, or manifest references `fiqfszrqwyjngkolcdoy` | Remove production ref immediately; verify `.env.staging` only references `efuunjsqzjmkhpvtjjhh` |
+| `INVALID_TARGET_CONFIG` (identity mismatch) | Backup URI host/username doesn't match `PHOENIX_STAGING_PROJECT_REF` or lacks SSL | Ensure Supabase host is `db.<ref>.supabase.co` or pooler user ends with `.<ref>` with `sslmode=require` (port `5432`) |
+| `SCRATCH_TARGET_UNSAFE` / `CONFIRMATION_REQUIRED` | Scratch URI points to Supabase/remote host, uses `postgres`/protected DB name, or lacks confirmation | Point `PHOENIX_PG_SCRATCH_URL` to a local PG 17 DB (e.g. `127.0.0.1:55432/phoenix_restore_scratch`), set `PHOENIX_CONFIRM_SCRATCH_RESTORE=I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY`, and pass `--confirm-scratch-restore` |
+| `CHECKSUM_MISMATCH` / `ARCHIVE_INTEGRITY_FAILED` | `.dump` corrupted, truncated, or mismatched against `.manifest.json` / `.sha256` | Re-run backup; never force-restore an archive that fails SHA-256 or `pg_restore --list` |
+| `pg_restore` fails on `auth.uid()` or `authenticated` role | Vanilla local PG 17 lacks Supabase compatibility roles/functions | Omit `--no-supabase-shim` (enabled by default in `pg17-restore-verify` to apply `00_roles_auth_only_shim.sql`) |

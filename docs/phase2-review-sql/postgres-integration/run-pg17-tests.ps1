@@ -214,6 +214,54 @@ try {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
   }
 
+  $PgDumpCmd = Get-Command pg_dump -ErrorAction SilentlyContinue
+  $Pg17Bin = if ($env:PHOENIX_PG17_BIN_DIR -and (Test-Path (Join-Path $env:PHOENIX_PG17_BIN_DIR "pg_dump.exe"))) {
+    $env:PHOENIX_PG17_BIN_DIR
+  } elseif (Test-Path "C:\Program Files\PostgreSQL\17\bin\pg_dump.exe") {
+    "C:\Program Files\PostgreSQL\17\bin"
+  } elseif ($PgDumpCmd -and ((& $PgDumpCmd.Source --version) -match '\b17\.')) {
+    Split-Path -Parent $PgDumpCmd.Source
+  } else {
+    $null
+  }
+
+  if ($Pg17Bin) {
+    Write-Host "[PG17] Running disposable PostgreSQL 17 backup (full + schema-only) and scratch restore verification..."
+    $BackupSmokeDir = Join-Path ([System.IO.Path]::GetTempPath()) "phoenix_pg17_backup_smoke_$([System.Diagnostics.Process]::GetCurrentProcess().Id)"
+    New-Item -ItemType Directory -Force -Path $BackupSmokeDir | Out-Null
+    try {
+      $env:PHOENIX_PG_DISPOSABLE_SOURCE_URL = "$PgBaseUrl/phoenix_fullchain"
+      $env:PHOENIX_PG_SCRATCH_URL = "$PgBaseUrl/phoenix_restore_scratch"
+      $env:PHOENIX_CONFIRM_SCRATCH_RESTORE = "I_UNDERSTAND_THIS_WIPES_SCRATCH_DB_ONLY"
+
+      $fullJson = & (Join-Path $RepoRoot "docs\phase2-review-sql\scripts\pg17-backup.ps1") `
+        -DisposableTest -AllowDisposable -BackupType "full" -Schemas "public,phoenix_v1_archive" `
+        -OutputDir $BackupSmokeDir -PgBinDir $Pg17Bin -ProjectId "pg17-ps-fullchain" | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "pg17-backup.ps1 (full) failed." }
+      $fullDump = ($fullJson | ConvertFrom-Json).backupFilePath
+
+      & (Join-Path $RepoRoot "docs\phase2-review-sql\scripts\pg17-restore-verify.ps1") `
+        -BackupFile $fullDump -PgBinDir $Pg17Bin -ConfirmScratchRestore -DropScratchAfter `
+        -ReportOut (Join-Path $BackupSmokeDir "full.restore-verify.json") | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "pg17-restore-verify.ps1 (full) failed." }
+
+      $schemaJson = & (Join-Path $RepoRoot "docs\phase2-review-sql\scripts\pg17-backup.ps1") `
+        -DisposableTest -AllowDisposable -BackupType "schema-only" -Schemas "public,phoenix_v1_archive" `
+        -OutputDir $BackupSmokeDir -PgBinDir $Pg17Bin -ProjectId "pg17-ps-schema" | Out-String
+      if ($LASTEXITCODE -ne 0) { throw "pg17-backup.ps1 (schema-only) failed." }
+      $schemaDump = ($schemaJson | ConvertFrom-Json).backupFilePath
+
+      & (Join-Path $RepoRoot "docs\phase2-review-sql\scripts\pg17-restore-verify.ps1") `
+        -BackupFile $schemaDump -PgBinDir $Pg17Bin -ConfirmScratchRestore -DropScratchAfter `
+        -ReportOut (Join-Path $BackupSmokeDir "schema.restore-verify.json") | Out-Null
+      if ($LASTEXITCODE -ne 0) { throw "pg17-restore-verify.ps1 (schema-only) failed." }
+    } finally {
+      Remove-Item $BackupSmokeDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  } else {
+    Write-Host "[PG17] SKIP backup/restore smoke test: PostgreSQL 17 client binaries not found locally."
+  }
+
   Write-Host "[PG17] All focused M1-M4 AND full-chain SQL migration, security, privacy, race & concurrency checks passed."
 }
 finally {
