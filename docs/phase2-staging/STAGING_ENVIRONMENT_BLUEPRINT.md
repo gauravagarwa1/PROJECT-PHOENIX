@@ -1,9 +1,20 @@
 # Project Phoenix — Staging Environment Blueprint
 
-**Branch:** `phoenix-improvement`  
-**Status:** Preparation Blueprint (**No Staging Supabase Project Provisioned or Connected Yet**)  
-**Production Reference (Strictly Blocked / Never Target):** `fiqfszrqwyjngkolcdoy`  
-**Staging Reference Placeholder:** `<STAGING_PROJECT_REF>`
+- **Branch:** `phoenix-improvement`
+- **Status:** Isolation Guards Implemented in Code (**Live Staging DB Bootstrap & Vercel Preview Env Setup Pending Owner Configuration**)
+- **Production Reference (Strictly Blocked / Never Target):** `fiqfszrqwyjngkolcdoy`
+- **Provisioned Staging Project Reference:** `efuunjsqzjmkhpvtjjhh` (`project-phoenix-staging`, currently `0` tables / `0` migrations)
+
+---
+
+## 0. Staging Readiness Ledger (Code Safeguards vs. Manual Config vs. Checks)
+
+| Category | Status | Verified Details |
+|---|---|---|
+| **Implemented Code Safeguards** | **Complete on `phoenix-improvement`** | • Fail-closed outbound email guard in `src/lib/emailSafety.ts` enforcing `PHOENIX_STAGING_EMAIL_ALLOWLIST` / `PHOENIX_STAGING_EMAIL_DOMAIN_ALLOWLIST`, verified non-sandbox `EMAIL_FROM`, token/secret redaction, and non-enumerating responses.<br>• Runtime Preview/staging Supabase isolation in `src/lib/supabaseAdmin.ts`, `src/lib/serverDb.ts`, and `src/lib/rateLimit.ts` refusing `fiqfszrqwyjngkolcdoy`, conflicting `VERCEL_ENV=preview` + `PHOENIX_ENV=production`, mismatched URLs, and missing staging Supabase keys in `NODE_ENV=production`. |
+| **Environment Vars Still Requiring Manual Owner Config** | **Pending Owner Action** | `.env.staging.example` contains placeholders only. Vercel **Preview** currently sets ONLY `PHOENIX_ALLOW_EPHEMERAL_STORAGE="false"` and `NEXT_PUBLIC_ENABLE_DEMO_AUTH="false"`. Owner must manually populate staging `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, staging-only `PHOENIX_AUTH_SECRET`, `PHOENIX_ENV=staging`, `NEXT_PUBLIC_APP_URL`, staging `RESEND_API_KEY`, verified staging `EMAIL_FROM`, and QA allowlists in Vercel **Preview** (leaving Production untouched). |
+| **Checks Passed** | **Verified Offline & Disposable PG17 CI** | `npx tsc --noEmit`, `npm test` (including mocked `emailSafety.test.ts` & `phase2StagingSafety.test.ts`), `npm run lint`, `npm run build`, local `.env.staging` offline preflight & read-only PG check, and GitHub Actions `Phase 2 PostgreSQL 17 Integration`. |
+| **Checks Still Pending Live Execution** | **Not Yet Run** | Vercel Preview end-to-end deployment test with staging env vars, Phase 1 migration + seed bootstrap on `efuunjsqzjmkhpvtjjhh`, live allowlisted Resend QA email verification test, Phase 2 M1–M4 staging rehearsal, and measured staging RPO/RTO. |
 
 ---
 

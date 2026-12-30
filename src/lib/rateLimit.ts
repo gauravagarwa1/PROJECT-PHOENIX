@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { NextRequest } from "next/server";
+import { validateStagingSupabaseRuntime } from "./emailSafety";
 import { getSupabaseAdminClient, isSupabaseConfigured } from "./supabaseAdmin";
 
 export class RateLimitUnavailableError extends Error {
@@ -164,6 +165,11 @@ export async function checkAndRecordDistributedRateLimit(
     throw new RateLimitUnavailableError(`Unsupported distributed rate-limit scope '${String(scope)}'.`);
   }
 
+  const isoCheck = validateStagingSupabaseRuntime();
+  if (!isoCheck.valid) {
+    throw new RateLimitUnavailableError(isoCheck.error);
+  }
+
   const maxAttempts = options?.maxAttempts ?? MAX_ATTEMPTS;
   const windowSeconds = options?.windowSeconds ?? WINDOW_SECONDS;
   const blockSeconds = options?.blockSeconds ?? BLOCK_DURATION_SECONDS;
@@ -255,6 +261,11 @@ export async function clearDistributedRateLimitBuckets(
 ): Promise<void> {
   if (!isValidRateLimitScope(scope)) {
     throw new RateLimitUnavailableError(`Unsupported distributed rate-limit scope '${String(scope)}'.`);
+  }
+
+  const isoCheck = validateStagingSupabaseRuntime();
+  if (!isoCheck.valid) {
+    throw new RateLimitUnavailableError(isoCheck.error);
   }
   for (const key of rawKeys) {
     clearFailedLogins(`${scope}:${key.trim().toLowerCase()}`);

@@ -85,12 +85,9 @@ export function isProductionOriginConflict(origin: string): boolean {
   return forbiddenHosts.has(host);
 }
 
-export function validateStagingEnvironmentIsolation(): {
-  valid: true;
-} | {
-  valid: false;
-  error: string;
-} {
+export function validateStagingSupabaseRuntime():
+  | { valid: true }
+  | { valid: false; error: string } {
   const phoenixEnv = process.env.PHOENIX_ENV?.trim().toLowerCase() ?? "";
   const vercelEnv = process.env.VERCEL_ENV?.trim().toLowerCase() ?? "";
 
@@ -119,8 +116,23 @@ export function validateStagingEnvironmentIsolation(): {
     };
   }
 
-  const serverRef = extractSupabaseRefFromEnvUrl(process.env.SUPABASE_URL);
-  const publicRef = extractSupabaseRefFromEnvUrl(process.env.NEXT_PUBLIC_SUPABASE_URL);
+  const rawServerUrl = process.env.SUPABASE_URL?.trim();
+  const rawPublicUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim();
+  const serverRef = extractSupabaseRefFromEnvUrl(rawServerUrl);
+  const publicRef = extractSupabaseRefFromEnvUrl(rawPublicUrl);
+
+  if (rawServerUrl && !serverRef) {
+    return {
+      valid: false,
+      error: "Staging isolation violation: SUPABASE_URL must be a valid HTTPS Supabase URL.",
+    };
+  }
+  if (rawPublicUrl && !publicRef) {
+    return {
+      valid: false,
+      error: "Staging isolation violation: NEXT_PUBLIC_SUPABASE_URL must be a valid HTTPS Supabase URL.",
+    };
+  }
   if (
     (serverRef && forbiddenRefs.has(serverRef)) ||
     (publicRef && forbiddenRefs.has(publicRef))
@@ -137,6 +149,54 @@ export function validateStagingEnvironmentIsolation(): {
     };
   }
 
+  const serviceKey = (
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    process.env.SUPABASE_SECRET_KEY ||
+    ""
+  ).trim();
+  const anonKey = (
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ||
+    process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ||
+    ""
+  ).trim();
+
+  if (serviceKey && anonKey && serviceKey === anonKey) {
+    return {
+      valid: false,
+      error: "Staging isolation violation: SUPABASE_SERVICE_ROLE_KEY must differ from NEXT_PUBLIC_SUPABASE_ANON_KEY.",
+    };
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    const isPlaceholder = (val: string) =>
+      !val || val.startsWith("<") || val.startsWith("your-") || val.includes("replace-with");
+    if (!serverRef || !publicRef || isPlaceholder(serviceKey) || isPlaceholder(anonKey)) {
+      return {
+        valid: false,
+        error: "Staging isolation violation: staging/Preview requires non-production Supabase URLs and keys.",
+      };
+    }
+  }
+
+  return { valid: true };
+}
+
+export function validateStagingEnvironmentIsolation(): {
+  valid: true;
+} | {
+  valid: false;
+  error: string;
+} {
+  const supabaseCheck = validateStagingSupabaseRuntime();
+  if (!supabaseCheck.valid) {
+    return supabaseCheck;
+  }
+
+  if (!isRestrictedEmailEnvironment()) {
+    return { valid: true };
+  }
+
+  const vercelEnv = process.env.VERCEL_ENV?.trim().toLowerCase() ?? "";
   const appUrl = process.env.NEXT_PUBLIC_APP_URL?.trim();
   if (appUrl) {
     let parsedAppUrl: URL;
@@ -324,7 +384,10 @@ export type OutboundEmailValidationResult =
       error: string;
     };
 
-export function validateOutboundEmailDispatch(toEmail: string): OutboundEmailValidationResult {
+export function validateOutboundEmailDispatch(
+  toEmail: string,
+  actionUrl?: string
+): OutboundEmailValidationResult {
   const isoCheck = validateStagingEnvironmentIsolation();
   if (!isoCheck.valid) {
     return {
@@ -333,6 +396,37 @@ export function validateOutboundEmailDispatch(toEmail: string): OutboundEmailVal
       code: "UNSAFE_ENVIRONMENT",
       error: isoCheck.error,
     };
+  }
+
+  if (actionUrl && isRestrictedEmailEnvironment()) {
+    let parsedActionUrl: URL;
+    try {
+      parsedActionUrl = new URL(actionUrl);
+    } catch {
+      return {
+        allowed: false,
+        configured: true,
+        code: "UNSAFE_ENVIRONMENT",
+        error: "Staging isolation violation: outbound email action link is malformed.",
+      };
+    }
+    const vercelEnv = process.env.VERCEL_ENV?.trim().toLowerCase() ?? "";
+    if (vercelEnv === "preview" && parsedActionUrl.protocol !== "https:") {
+      return {
+        allowed: false,
+        configured: true,
+        code: "UNSAFE_ENVIRONMENT",
+        error: "Staging isolation violation: Preview email links must use HTTPS.",
+      };
+    }
+    if (isProductionOriginConflict(actionUrl)) {
+      return {
+        allowed: false,
+        configured: true,
+        code: "UNSAFE_ENVIRONMENT",
+        error: "Staging isolation violation: outbound email link cannot target the production domain.",
+      };
+    }
   }
 
   const keyCheck = validateResendApiKey();

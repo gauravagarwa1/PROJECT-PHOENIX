@@ -5,6 +5,8 @@ import path from "path";
 import { NextRequest } from "next/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as registerPost } from "@/app/api/auth/register/route";
+import { POST as loginPost } from "@/app/api/auth/login/route";
+import { GET as healthGet } from "@/app/api/health/route";
 import { POST as resendVerificationPost } from "@/app/api/auth/resend-verification/route";
 import { POST as forgotPasswordPost } from "@/app/api/auth/forgot-password/route";
 import { POST as adminResetLinkPost } from "@/app/api/auth/admin-reset-link/route";
@@ -18,7 +20,18 @@ import {
 import { sendEmailVerificationEmail } from "@/lib/emailVerification";
 import { sendPasswordResetEmail } from "@/lib/passwordReset";
 import { hashPassword, signSessionToken } from "@/lib/auth";
-import { readServerDb, writeServerDb } from "@/lib/serverDb";
+import {
+  clearServerDbCacheForTests,
+  DatabaseConfigurationError,
+  getPersistenceMode,
+  readServerDb,
+  writeServerDb,
+} from "@/lib/serverDb";
+import {
+  checkSupabaseConnection,
+  getSupabaseAdminClient,
+  isSupabaseConfigured,
+} from "@/lib/supabaseAdmin";
 
 function makeReq(url: string, body: unknown, cookieToken?: string): NextRequest {
   const headers = new Headers({ "Content-Type": "application/json" });
@@ -392,5 +405,87 @@ describe("Staging Resend email safety & Vercel Preview environment isolation", (
     expect(sentUrls[0].text).toContain(
       "https://project-phoenix-git-phoenix-improvement-preview.vercel.app/verify-email?token="
     );
+  });
+
+  it("blocks Supabase client, serverDb, login, register, health, and direct email links when Preview targets production or lacks staging Supabase config", async () => {
+    clearServerDbCacheForTests();
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+
+    // 1. Preview pointing to production Supabase fails closed across serverDb, supabaseAdmin, login, register & /api/health
+    vi.stubEnv("NODE_ENV", "production");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("SUPABASE_URL", "https://fiqfszrqwyjngkolcdoy.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://fiqfszrqwyjngkolcdoy.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_fake_prod_key_123456");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "sb_publishable_fake_prod_key_123456");
+    vi.stubEnv("RESEND_API_KEY", "re_staging_mock");
+    vi.stubEnv("EMAIL_FROM", "Project Phoenix Staging <staging@qa-phoenix.org>");
+    vi.stubEnv("PHOENIX_STAGING_EMAIL_ALLOWLIST", "qa@qa-phoenix.org");
+
+    expect(isSupabaseConfigured()).toBe(false);
+    expect(getSupabaseAdminClient()).toBeNull();
+    expect(getPersistenceMode()).toBe("unconfigured");
+    await expect(readServerDb()).rejects.toThrowError(DatabaseConfigurationError);
+
+    const connStatus = await checkSupabaseConnection();
+    expect(connStatus.connected).toBe(false);
+
+    const healthRes = await healthGet();
+    expect(healthRes.status).toBe(503);
+
+    const loginBlocked = await loginPost(
+      makeReq("https://preview.example/api/auth/login", {
+        email: "qa@qa-phoenix.org",
+        password: "Password123!",
+      })
+    );
+    expect(loginBlocked.status).toBe(503);
+
+    const regBlockedProdSupa = await registerPost(
+      makeReq("https://preview.example/api/auth/register", {
+        name: "QA Tester",
+        email: "qa@qa-phoenix.org",
+        password: "StrongPassword1!",
+        role: "student",
+      })
+    );
+    expect(regBlockedProdSupa.status).toBe(503);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. Preview missing required staging Supabase config fails closed even if ephemeral storage flag is set
+    vi.stubEnv("SUPABASE_URL", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "");
+    vi.stubEnv("PHOENIX_ALLOW_EPHEMERAL_STORAGE", "true");
+    expect(getPersistenceMode()).toBe("unconfigured");
+    await expect(readServerDb()).rejects.toThrowError(DatabaseConfigurationError);
+
+    // 3. Preview with PHOENIX_ENV=production fails closed at DB layer too
+    vi.stubEnv("PHOENIX_ENV", "production");
+    vi.stubEnv("SUPABASE_URL", "https://efuunjsqzjmkhpvtjjhh.supabase.co");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "https://efuunjsqzjmkhpvtjjhh.supabase.co");
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "sb_secret_staging_only_123456");
+    vi.stubEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY", "sb_publishable_staging_only_123456");
+    expect(getPersistenceMode()).toBe("unconfigured");
+    expect(getSupabaseAdminClient()).toBeNull();
+
+    // 4. Direct transport call rejects production action URLs in Preview/staging
+    vi.stubEnv("PHOENIX_ENV", "staging");
+    const prodLinkVerif = await sendEmailVerificationEmail(
+      "qa@qa-phoenix.org",
+      "QA User",
+      "https://phoenix-origin.vercel.app/verify-email?token=tok123"
+    );
+    const prodLinkReset = await sendPasswordResetEmail(
+      "qa@qa-phoenix.org",
+      "QA User",
+      "https://phoenix-origin.vercel.app/reset-password?token=tok123"
+    );
+    expect(prodLinkVerif.sent).toBe(false);
+    expect(prodLinkReset.sent).toBe(false);
+    expect(prodLinkVerif.error).toContain("production domain");
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

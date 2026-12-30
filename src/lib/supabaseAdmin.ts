@@ -1,4 +1,5 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
+import { validateStagingSupabaseRuntime } from "./emailSafety";
 
 /**
  * Server-only Supabase Admin client using official `@supabase/supabase-js` SDK.
@@ -16,10 +17,16 @@ export function getSupabaseServiceKey(): string | null {
 }
 
 export function isSupabaseConfigured(): boolean {
+  if (!validateStagingSupabaseRuntime().valid) {
+    return false;
+  }
   return Boolean(getSupabaseUrl() && getSupabaseServiceKey());
 }
 
 export function getSupabaseAdminClient(): SupabaseClient | null {
+  if (!validateStagingSupabaseRuntime().valid) {
+    return null;
+  }
   const url = getSupabaseUrl();
   const secretKey = getSupabaseServiceKey();
 
@@ -40,6 +47,14 @@ export async function checkSupabaseConnection(): Promise<{
   connected: boolean;
   error?: string;
 }> {
+  const isoCheck = validateStagingSupabaseRuntime();
+  if (!isoCheck.valid) {
+    return {
+      configured: true,
+      connected: false,
+      error: isoCheck.error,
+    };
+  }
   if (!isSupabaseConfigured()) {
     return { configured: false, connected: false };
   }

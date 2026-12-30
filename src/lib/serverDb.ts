@@ -2,6 +2,10 @@ import fs from "fs/promises";
 import path from "path";
 import { createSeedDatabase } from "@/data/seedDatabase";
 import { PhoenixDatabase } from "@/types/phoenix";
+import {
+  isRestrictedEmailEnvironment,
+  validateStagingSupabaseRuntime,
+} from "./emailSafety";
 import { getSupabaseAdminClient, isSupabaseConfigured } from "./supabaseAdmin";
 
 const DATA_DIR =
@@ -22,8 +26,10 @@ export function getPersistenceMode():
   | "development-local"
   | "ephemeral-demo"
   | "unconfigured" {
+  if (!validateStagingSupabaseRuntime().valid) return "unconfigured";
   if (isSupabaseConfigured()) return "supabase-postgres";
   if (process.env.NODE_ENV !== "production") return "development-local";
+  if (isRestrictedEmailEnvironment()) return "unconfigured";
   if (process.env.PHOENIX_ALLOW_EPHEMERAL_STORAGE === "true") return "ephemeral-demo";
   return "unconfigured";
 }
@@ -326,6 +332,10 @@ export function resetDemoRecordsPreservingCustomerData(
 }
 
 export async function readServerDb(): Promise<PhoenixDatabase> {
+  const isoCheck = validateStagingSupabaseRuntime();
+  if (!isoCheck.valid) {
+    throw new DatabaseConfigurationError(isoCheck.error);
+  }
   const mode = getPersistenceMode();
 
   if (mode === "unconfigured") {
@@ -466,6 +476,10 @@ export async function writeServerDb(
   db: PhoenixDatabase,
   options?: WriteServerDbOptions
 ): Promise<PhoenixDatabase> {
+  const isoCheck = validateStagingSupabaseRuntime();
+  if (!isoCheck.valid) {
+    throw new DatabaseConfigurationError(isoCheck.error);
+  }
   const mode = getPersistenceMode();
 
   if (mode === "unconfigured") {

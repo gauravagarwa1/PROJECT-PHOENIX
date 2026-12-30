@@ -1,17 +1,18 @@
 # Project Phoenix — Phase 2 Controlled Staging Go / No-Go Checklist
 
-**Branch:** `phoenix-improvement`  
-**Target Environment:** Provisioned Isolated Supabase Staging Project (`<STAGING_PROJECT_REF>`)  
-**Production Reference (Strictly Off-Limits):** `fiqfszrqwyjngkolcdoy`
+- **Branch:** `phoenix-improvement`
+- **Target Environment:** Isolated Supabase Staging Project (`efuunjsqzjmkhpvtjjhh` — provisioned, currently empty)
+- **Production Reference (Strictly Off-Limits):** `fiqfszrqwyjngkolcdoy`
 
 ---
 
 ## Pre-Rehearsal Readiness Status (Authoring Gate)
 
-- **Code, SQL & Safety Scripts Ready:** Yes (pending human staging provisioning & execution of gates below).
+- **Code, SQL, Email & Preview Isolation Guards Ready:** Yes (implemented in repository; Vercel Preview env vars and live staging DB bootstrap still require manual configuration & approval below).
+- **Live Staging / Resend Email QA Status:** **Not Yet Executed** (pending Vercel Preview env setup, Phase 1 DB bootstrap on `efuunjsqzjmkhpvtjjhh`, verified Resend staging domain, and QA allowlists).
 - **Current Gate Verdict Before Live Staging Execution:** **`B. READY FOR STAGING REHEARSAL`**
 
-> **Strict Verdict Policy:** Verdict **`C. STAGING REHEARSAL PASSED — AWAITING HUMAN SIGN-OFF`** **CANNOT** be granted based on local Vitest runs or disposable PostgreSQL 17.12 CI alone. Every gate below must carry live Supabase staging evidence first.
+> **Strict Verdict Policy:** Verdict **`C. STAGING REHEARSAL PASSED — AWAITING HUMAN SIGN-OFF`** **CANNOT** be granted based on local Vitest runs, mocked Resend tests, or disposable PostgreSQL 17.12 CI alone. Every gate below must carry live Supabase staging evidence first.
 
 ---
 
@@ -19,8 +20,8 @@
 
 | # | Gate | Required Evidence | Live Staging Status | Operator / Timestamp |
 |---|---|---|---|---|
-| 1 | **Staging project identity confirmed** | `<STAGING_PROJECT_REF>` provisioned separately; `PHOENIX_ENV=staging`; `fiqfszrqwyjngkolcdoy` unreachable from staging credentials | `[ ]` Pending Staging Provisioning | — |
-| 2 | **Production isolated** | Verified staging Vercel env / secrets distinct from production (`PHOENIX_AUTH_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`); automated guard test passes | `[ ]` Automated Guard Tested (`[x]`), Live Env `[ ]` | — |
+| 1 | **Staging project identity confirmed** | `efuunjsqzjmkhpvtjjhh` provisioned separately; `PHOENIX_ENV=staging`; offline preflight & read-only PG check pass; Phase 1 bootstrap pending | `[ ]` Project Provisioned (`[x]`), Phase 1 Bootstrap Pending `[ ]` | — |
+| 2 | **Production & Preview isolated** | Runtime & email isolation guards verified in tests (`[x]`); Vercel Preview staging Supabase, auth secret & Resend allowlist vars configured (`[ ]`) | `[ ]` Automated Guards Tested (`[x]`), Live Vercel Preview `[ ]` | — |
 | 3 | **Backup restored successfully** | Pre-migration snapshot checksummed (`sha256sum`) and restored onto scratch target with parity confirmed | `[ ]` Pending Staging Execution | — |
 | 4 | **Anonymized / synthetic dataset reviewed** | Zero real names, emails, phones, DOBs, passwords, or counselling notes in staging (`anonymization_audit_signed`) | `[ ]` Pending Staging Execution | — |
 | 5 | **M1–M4 reviewed and checksummed** | M1–M4 remain isolated in `docs/phase2-review-sql/migrations/`; executed sequentially on staging with exit `0` | `[ ]` Pending Staging Execution | — |

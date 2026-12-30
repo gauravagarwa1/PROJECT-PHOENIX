@@ -74,7 +74,7 @@ export async function sendPasswordResetEmail(
   recipientName: string,
   resetUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
-  const check = validateOutboundEmailDispatch(toEmail);
+  const check = validateOutboundEmailDispatch(toEmail, resetUrl);
   if (!check.allowed) {
     return {
       sent: false,

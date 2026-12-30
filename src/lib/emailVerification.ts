@@ -46,7 +46,7 @@ export async function sendEmailVerificationEmail(
   recipientName: string,
   verificationUrl: string
 ): Promise<{ sent: boolean; configured: boolean; error?: string }> {
-  const check = validateOutboundEmailDispatch(toEmail);
+  const check = validateOutboundEmailDispatch(toEmail, verificationUrl);
   if (!check.allowed) {
     return {
       sent: false,
